@@ -15,18 +15,25 @@ On a laptop, keep it awake: `systemd-inhibit --what=sleep:idle uv run collect`.
 
 ### Running on a VPS
 
-EU region (Binance blocks US IPs). Debian/Ubuntu, as a normal user:
+EU region (Binance blocks US IPs). Debian, run as an unprivileged user via a systemd user unit.
 
 ```
-sudo apt install -y git chrony           # chrony: keep the clock synced, ts_local depends on it
+# as root
+apt install -y git chrony                # chrony: keep the clock synced, ts_local depends on it
+adduser --disabled-password --gecos "" collector
+install -d -m 700 -o collector -g collector /home/collector/.ssh
+install -m 600 -o collector -g collector ~/.ssh/authorized_keys /home/collector/.ssh/
+loginctl enable-linger collector         # user services run without a login session and at boot
+
+# as collector
 curl -LsSf https://astral.sh/uv/install.sh | sh
-git clone git@github.com:<you>/btc-short-horizon.git ~/btc-short-horizon   # read-only deploy key
-echo 'HC_URL=https://hc-ping.com/<uuid>' > ~/btc-short-horizon/.env       # optional alerting
-mkdir -p ~/.config/systemd/user && cp ~/btc-short-horizon/deploy/collector.service ~/.config/systemd/user/
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519      # add the .pub as a read-only GitHub deploy key
+git clone git@github.com:<you>/btc-short-horizon.git ~/btc-short-horizon
+cd ~/btc-short-horizon && echo 'HC_URL=https://hc-ping.com/<uuid>' > .env   # optional healthchecks.io alerting
+mkdir -p ~/.config/systemd/user && cp deploy/collector.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now collector
-sudo loginctl enable-linger $USER        # keep user services running after logout / across reboots
 journalctl --user -u collector -f        # logs
 ```
 
 Update: `git pull && systemctl --user restart collector` (costs a few seconds of data).
-Fetch data to the laptop: `rsync -av vps:btc-short-horizon/data/ data_vps/`.
+Fetch data: `rsync -av --remove-source-files --exclude '*.tmp' collector@<vps>:btc-short-horizon/data/ data_vps/`.

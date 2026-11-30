@@ -5,3 +5,4 @@ __pycache__/
 !CV.pdf
 .env
 data_vps/
+notes/

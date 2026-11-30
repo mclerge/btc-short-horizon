@@ -26,7 +26,7 @@ SYMBOL = "BTCUSDT"
 FLUSH_EVERY_S = 60
 SILENCE_TIMEOUT_S = 30  # BTC streams never go quiet this long; silence means a dead/misrouted socket
 HC_URL = os.environ.get("HC_URL")  # optional healthchecks.io ping URL
-SNAPSHOT_EVERY_S = 15 * 60
+SNAPSHOT_EVERY_S = 5 * 60  # perp snapshot spans only ~24 bp; re-anchor before price drifts past its edge
 SNAPSHOT_DELAY_S = 3  # after (re)connect: let diffs buffer first so the snapshot overlaps them
 SNAPSHOT_MIN_GAP_S = 10  # rate-limit guard if sequence gaps repeat
 

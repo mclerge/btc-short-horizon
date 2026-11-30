@@ -36,4 +36,9 @@ journalctl --user -u collector -f        # logs
 ```
 
 Update: `git pull && systemctl --user restart collector` (costs a few seconds of data).
-Fetch data: `rsync -av --remove-source-files --exclude '*.tmp' collector@<vps>:btc-short-horizon/data/ data_vps/`.
+Fetch data (moves Parquet files off the VPS; the log is copied, never removed, since the collector keeps writing to it):
+
+```
+rsync -a --remove-source-files --exclude '*.tmp' --exclude 'collector.log' collector@<vps>:btc-short-horizon/data/ data_vps/
+rsync -a collector@<vps>:btc-short-horizon/data/collector.log data_vps/collector.log
+```

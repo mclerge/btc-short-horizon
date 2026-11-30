@@ -1,0 +1,15 @@
+# systemd user unit. Install: see README "Running on a VPS".
+[Unit]
+Description=BTC short-horizon Binance collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/btc-short-horizon
+EnvironmentFile=-%h/btc-short-horizon/.env
+ExecStart=%h/.local/bin/uv run --frozen collect --out data
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

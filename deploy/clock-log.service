@@ -1,0 +1,9 @@
+# Appends one line of chrony state to data/clock.log: evidence of how far ts_local was from true time.
+# CSV fields after the UTC timestamp (chronyc -c tracking): ref id, ref name, stratum, ref time,
+# system time offset (s, + = fast), last offset (s), RMS offset (s), freq (ppm), ..., leap status.
+[Unit]
+Description=Log chrony clock offset
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "$(date -u +%%FT%%TZ),$(chronyc -c tracking)" >> %h/btc-short-horizon/data/clock.log'

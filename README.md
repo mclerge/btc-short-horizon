@@ -43,13 +43,14 @@ git clone git@github.com:<you>/btc-short-horizon.git ~/btc-short-horizon
 cd ~/btc-short-horizon && echo 'HC_URL=https://hc-ping.com/<uuid>' > .env   # optional healthchecks.io alerting
 mkdir -p ~/.config/systemd/user && cp deploy/collector.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now collector
+cp deploy/clock-log.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now clock-log.timer   # chrony offset every 10 min -> data/clock.log
 journalctl --user -u collector -f        # logs
 ```
 
 Update: `git pull && systemctl --user restart collector` (costs a few seconds of data).
-Fetch data (moves Parquet files off the VPS; the log is copied, never removed, since the collector keeps writing to it):
+Fetch data (moves Parquet files off the VPS; logs are copied, never removed, since they keep growing there):
 
 ```
-rsync -a --remove-source-files --exclude '*.tmp' --exclude 'collector.log' collector@<vps>:btc-short-horizon/data/ data_vps/
-rsync -a collector@<vps>:btc-short-horizon/data/collector.log data_vps/collector.log
+rsync -a --remove-source-files --exclude '*.tmp' --exclude '*.log' collector@<vps>:btc-short-horizon/data/ data_vps/
+rsync -a 'collector@<vps>:btc-short-horizon/data/*.log' data_vps/
 ```

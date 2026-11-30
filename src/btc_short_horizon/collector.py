@@ -1,6 +1,7 @@
 """Live Binance collector: BTCUSDT spot + USD-M perp -> hourly-partitioned Parquet.
 
-Streams: bookTicker, aggTrade, depth@100ms diffs (raw), plus REST depth snapshots.
+Streams: bookTicker, aggTrade, depth@100ms diffs (raw), plus REST depth snapshots;
+perp only: markPrice@1s (mark/index/funding) and forceOrder (liquidations).
 The order book is rebuilt offline from snapshots + diffs; live we only check diff sequence numbers.
 
 Run: uv run collect [--out data]
@@ -30,12 +31,12 @@ SNAPSHOT_EVERY_S = 5 * 60  # perp snapshot spans only ~24 bp; re-anchor before p
 SNAPSHOT_DELAY_S = 3  # after (re)connect: let diffs buffer first so the snapshot overlaps them
 SNAPSHOT_MIN_GAP_S = 10  # rate-limit guard if sequence gaps repeat
 
-# Futures routing as of Nov 2026: bookTicker and depth only on /public, aggTrade only on /market.
+# Futures routing as of Nov 2026: bookTicker and depth only on /public; aggTrade, markPrice, forceOrder only on /market.
 # The wrong route accepts the subscription and silently delivers nothing.
 CONNECTIONS = {
     "binance_spot": "wss://stream.binance.com:9443/stream?streams=btcusdt@bookTicker/btcusdt@aggTrade/btcusdt@depth@100ms",
     "binance_um_public": "wss://fstream.binance.com/public/stream?streams=btcusdt@bookTicker/btcusdt@depth@100ms",
-    "binance_um_market": "wss://fstream.binance.com/market/stream?streams=btcusdt@aggTrade",
+    "binance_um_market": "wss://fstream.binance.com/market/stream?streams=btcusdt@aggTrade/btcusdt@markPrice@1s/btcusdt@forceOrder",
 }
 SNAPSHOT_URLS = {
     "binance_spot": f"https://api.binance.com/api/v3/depth?symbol={SYMBOL}&limit=1000",
@@ -78,6 +79,34 @@ SCHEMAS = {
         ("side", pa.string()),  # "bid" / "ask"
         ("price", pa.float64()),
         ("qty", pa.float64()),
+    ]),
+    "mark_price": pa.schema([
+        ("ts_exchange", pa.int64()),  # E, µs (Binance stamps on whole seconds)
+        ("ts_local", pa.int64()),
+        ("symbol", pa.string()),
+        ("venue", pa.string()),
+        ("mark_px", pa.float64()),  # p
+        ("index_px", pa.float64()),  # i: spot index across venues
+        ("est_settle_px", pa.float64()),  # P
+        ("funding_rate", pa.float64()),  # r: next funding payment rate (0.0001 = 1 bp)
+        ("next_funding_time", pa.int64()),  # T, µs
+    ]),
+    # Binance pushes at most the latest liquidation per symbol per second: a sample, not every liquidation.
+    "liquidation": pa.schema([
+        ("ts_exchange", pa.int64()),  # E, µs
+        ("ts_trade", pa.int64()),  # o.T, µs
+        ("ts_local", pa.int64()),
+        ("symbol", pa.string()),
+        ("venue", pa.string()),
+        ("side", pa.string()),  # o.S: SELL = a long was liquidated, BUY = a short was
+        ("order_type", pa.string()),  # o.o
+        ("time_in_force", pa.string()),  # o.f
+        ("status", pa.string()),  # o.X
+        ("qty", pa.float64()),  # o.q
+        ("price", pa.float64()),  # o.p: bankruptcy-side limit price
+        ("avg_price", pa.float64()),  # o.ap: average fill price
+        ("last_filled_qty", pa.float64()),  # o.l
+        ("filled_qty", pa.float64()),  # o.z
     ]),
     "depth_snapshot": pa.schema([
         ("ts_request", pa.int64()),  # µs, request sent
@@ -140,6 +169,36 @@ def parse(conn: str, raw: str, ts_local: int) -> tuple[str, list[dict]]:
             for side, levels in (("bid", d["b"]), ("ask", d["a"]))
             for p, q in levels
         ]
+    if "@markPrice" in stream:
+        return "mark_price", [{
+            "ts_exchange": d["E"] * 1000,
+            "ts_local": ts_local,
+            "symbol": d["s"],
+            "venue": venue,
+            "mark_px": float(d["p"]),
+            "index_px": float(d["i"]),
+            "est_settle_px": float(d["P"]),
+            "funding_rate": float(d["r"]),
+            "next_funding_time": d["T"] * 1000,
+        }]
+    if stream.endswith("@forceOrder"):
+        o = d["o"]
+        return "liquidation", [{
+            "ts_exchange": d["E"] * 1000,
+            "ts_trade": o["T"] * 1000,
+            "ts_local": ts_local,
+            "symbol": o["s"],
+            "venue": venue,
+            "side": o["S"],
+            "order_type": o["o"],
+            "time_in_force": o["f"],
+            "status": o["X"],
+            "qty": float(o["q"]),
+            "price": float(o["p"]),
+            "avg_price": float(o["ap"]),
+            "last_filled_qty": float(o["l"]),
+            "filled_qty": float(o["z"]),
+        }]
     raise ValueError(f"unexpected stream {stream}")
 
 
@@ -250,7 +309,9 @@ async def run_connection(name: str, url: str, writer: Writer, counts: Counter, s
 
 
 async def monitor(writer: Writer, counts: Counter) -> None:
+    # Liquidations are left out on purpose: minutes without one are normal, not a dead stream.
     expected = [f"{v}/{k}" for v in ("binance_spot", "binance_um") for k in ("bbo", "trade", "depth")]
+    expected.append("binance_um/mark_price")
     while True:
         await asyncio.sleep(FLUSH_EVERY_S)
         await asyncio.to_thread(writer.flush)

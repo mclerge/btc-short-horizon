@@ -2,8 +2,19 @@
 
 ## Collector
 
-Captures BTCUSDT spot + USD-M perp (`bookTicker`, `aggTrade`) from Binance into
-`data/{bbo,trade}/venue=…/symbol=…/date=…/hour=…/*.parquet` (UTC partitions).
+Captures BTCUSDT spot + USD-M perp from Binance into
+`data/<table>/venue=…/symbol=…/date=…/hour=…/*.parquet` (UTC partitions):
+
+| Table | Source | Venues |
+|---|---|---|
+| `bbo` | `@bookTicker` | spot, perp |
+| `trade` | `@aggTrade` | spot, perp |
+| `depth` | `@depth@100ms` diffs, one row per changed level | spot, perp |
+| `depth_snapshot` | REST depth, 1000 levels/side: on connect, on a sequence gap, every 5 min | spot, perp |
+| `mark_price` | `@markPrice@1s`: mark, index, funding rate | perp |
+| `liquidation` | `@forceOrder`: at most the latest liquidation per second (a sample) | perp |
+
+Every row has `ts_local` (µs, receive time) and, where Binance provides one, `ts_exchange`.
 Gaps and per-stream message rates are logged to `data/collector.log`.
 
 ```

@@ -1,4 +1,7 @@
-"""Live Binance collector: BTCUSDT spot + USD-M perp, bookTicker + aggTrade -> hourly-partitioned Parquet.
+"""Live Binance collector: BTCUSDT spot + USD-M perp -> hourly-partitioned Parquet.
+
+Streams: bookTicker, aggTrade, depth@100ms diffs (raw), plus REST depth snapshots.
+The order book is rebuilt offline from snapshots + diffs; live we only check diff sequence numbers.
 
 Run: uv run collect [--out data]
 """
@@ -23,13 +26,20 @@ SYMBOL = "BTCUSDT"
 FLUSH_EVERY_S = 60
 SILENCE_TIMEOUT_S = 30  # BTC streams never go quiet this long; silence means a dead/misrouted socket
 HC_URL = os.environ.get("HC_URL")  # optional healthchecks.io ping URL
+SNAPSHOT_EVERY_S = 15 * 60
+SNAPSHOT_DELAY_S = 3  # after (re)connect: let diffs buffer first so the snapshot overlaps them
+SNAPSHOT_MIN_GAP_S = 10  # rate-limit guard if sequence gaps repeat
 
-# Futures routing as of Nov 2026: bookTicker only on /public, aggTrade only on /market.
+# Futures routing as of Nov 2026: bookTicker and depth only on /public, aggTrade only on /market.
 # The wrong route accepts the subscription and silently delivers nothing.
 CONNECTIONS = {
-    "binance_spot": "wss://stream.binance.com:9443/stream?streams=btcusdt@bookTicker/btcusdt@aggTrade",
-    "binance_um_public": "wss://fstream.binance.com/public/stream?streams=btcusdt@bookTicker",
+    "binance_spot": "wss://stream.binance.com:9443/stream?streams=btcusdt@bookTicker/btcusdt@aggTrade/btcusdt@depth@100ms",
+    "binance_um_public": "wss://fstream.binance.com/public/stream?streams=btcusdt@bookTicker/btcusdt@depth@100ms",
     "binance_um_market": "wss://fstream.binance.com/market/stream?streams=btcusdt@aggTrade",
+}
+SNAPSHOT_URLS = {
+    "binance_spot": f"https://api.binance.com/api/v3/depth?symbol={SYMBOL}&limit=1000",
+    "binance_um": f"https://fapi.binance.com/fapi/v1/depth?symbol={SYMBOL}&limit=1000",
 }
 
 SCHEMAS = {
@@ -55,18 +65,43 @@ SCHEMAS = {
         ("qty", pa.float64()),
         ("is_buyer_maker", pa.bool_()),
     ]),
+    # One row per price level changed by a diff message; qty == 0 means the level was removed.
+    "depth": pa.schema([
+        ("ts_exchange", pa.int64()),  # E, µs
+        ("ts_trade", pa.int64()),  # T, µs, perp only
+        ("ts_local", pa.int64()),
+        ("symbol", pa.string()),
+        ("venue", pa.string()),
+        ("first_update_id", pa.int64()),  # U
+        ("final_update_id", pa.int64()),  # u
+        ("prev_final_update_id", pa.int64()),  # pu, perp only
+        ("side", pa.string()),  # "bid" / "ask"
+        ("price", pa.float64()),
+        ("qty", pa.float64()),
+    ]),
+    "depth_snapshot": pa.schema([
+        ("ts_request", pa.int64()),  # µs, request sent
+        ("ts_local", pa.int64()),  # µs, response received
+        ("symbol", pa.string()),
+        ("venue", pa.string()),
+        ("last_update_id", pa.int64()),
+        ("side", pa.string()),
+        ("price", pa.float64()),
+        ("qty", pa.float64()),
+    ]),
 }
 
 log = logging.getLogger("collector")
 
 
-def parse(conn: str, raw: str, ts_local: int) -> tuple[str, dict]:
-    """Combined-stream message -> (kind, row)."""
+def parse(conn: str, raw: str, ts_local: int) -> tuple[str, list[dict]]:
+    """Combined-stream message -> (kind, rows)."""
     msg = json.loads(raw)
     d = msg["data"]
     venue = "binance_spot" if conn == "binance_spot" else "binance_um"
-    if msg["stream"].endswith("@bookTicker"):
-        return "bbo", {
+    stream = msg["stream"]
+    if stream.endswith("@bookTicker"):
+        return "bbo", [{
             "ts_exchange": d["E"] * 1000 if "E" in d else None,
             "ts_local": ts_local,
             "symbol": d["s"],
@@ -76,9 +111,9 @@ def parse(conn: str, raw: str, ts_local: int) -> tuple[str, dict]:
             "bid_qty": float(d["B"]),
             "ask_px": float(d["a"]),
             "ask_qty": float(d["A"]),
-        }
-    if msg["stream"].endswith("@aggTrade"):
-        return "trade", {
+        }]
+    if stream.endswith("@aggTrade"):
+        return "trade", [{
             "ts_exchange": d["E"] * 1000,
             "ts_trade": d["T"] * 1000,
             "ts_local": ts_local,
@@ -88,8 +123,32 @@ def parse(conn: str, raw: str, ts_local: int) -> tuple[str, dict]:
             "price": float(d["p"]),
             "qty": float(d["q"]),
             "is_buyer_maker": d["m"],
+        }]
+    if "@depth" in stream:
+        base = {
+            "ts_exchange": d["E"] * 1000,
+            "ts_trade": d["T"] * 1000 if "T" in d else None,
+            "ts_local": ts_local,
+            "symbol": d["s"],
+            "venue": venue,
+            "first_update_id": d["U"],
+            "final_update_id": d["u"],
+            "prev_final_update_id": d.get("pu"),
         }
-    raise ValueError(f"unexpected stream {msg['stream']}")
+        return "depth", [
+            base | {"side": side, "price": float(p), "qty": float(q)}
+            for side, levels in (("bid", d["b"]), ("ask", d["a"]))
+            for p, q in levels
+        ]
+    raise ValueError(f"unexpected stream {stream}")
+
+
+def depth_in_sequence(rows: list[dict], last_u: int) -> bool:
+    """Diff continuity: perp chains via pu == previous u, spot via U == previous u + 1."""
+    r = rows[0]
+    if r["prev_final_update_id"] is not None:
+        return r["prev_final_update_id"] == last_u
+    return r["first_update_id"] == last_u + 1
 
 
 class Writer:
@@ -117,17 +176,72 @@ class Writer:
                 os.replace(tmp, path)  # atomic: a crash never leaves a half-written .parquet
 
 
-async def run_connection(name: str, url: str, writer: Writer, counts: Counter) -> None:
+class Snapshotter:
+    """REST depth snapshots: one at a time per venue, never more often than SNAPSHOT_MIN_GAP_S."""
+
+    def __init__(self, writer: Writer):
+        self.writer = writer
+        self.last: dict[str, float] = {}
+        self.inflight: set[str] = set()
+
+    def request(self, venue: str, reason: str, delay: float = 0) -> None:
+        if venue in self.inflight:
+            return
+        self.inflight.add(venue)
+        asyncio.create_task(self._take(venue, reason, delay))
+
+    async def _take(self, venue: str, reason: str, delay: float) -> None:
+        try:
+            await asyncio.sleep(max(delay, self.last.get(venue, 0) + SNAPSHOT_MIN_GAP_S - time.monotonic()))
+            self.last[venue] = time.monotonic()
+            ts_request = time.time_ns() // 1000
+            with await asyncio.to_thread(urllib.request.urlopen, SNAPSHOT_URLS[venue], timeout=10) as resp:
+                body = resp.read()
+            ts_local = time.time_ns() // 1000
+            snap = json.loads(body)
+            base = {"ts_request": ts_request, "ts_local": ts_local, "symbol": SYMBOL, "venue": venue,
+                    "last_update_id": snap["lastUpdateId"]}
+            for side, levels in (("bid", snap["bids"]), ("ask", snap["asks"])):
+                for p, q in levels:
+                    self.writer.add("depth_snapshot", base | {"side": side, "price": float(p), "qty": float(q)})
+            log.info("snapshot %s (%s) lastUpdateId=%s in %.0f ms", venue, reason, snap["lastUpdateId"],
+                     (ts_local - ts_request) / 1000)
+        except (OSError, ValueError, KeyError) as e:
+            log.warning("snapshot %s (%s) failed: %s", venue, reason, e)  # next gap/periodic run retries
+        finally:
+            self.inflight.discard(venue)
+
+    async def periodic(self) -> None:
+        while True:
+            await asyncio.sleep(SNAPSHOT_EVERY_S)
+            for venue in SNAPSHOT_URLS:
+                self.request(venue, "periodic")
+
+
+async def run_connection(name: str, url: str, writer: Writer, counts: Counter, snaps: Snapshotter) -> None:
     # `async for` on connect() reconnects with exponential backoff; websockets answers server pings itself.
     async for ws in websockets.connect(url, max_queue=None):
         log.info("connected %s", name)
+        last_u: dict[str, int] = {}  # per venue; reset on reconnect, a fresh snapshot re-anchors the book
         try:
             while True:
                 raw = await asyncio.wait_for(ws.recv(), SILENCE_TIMEOUT_S)
                 ts_local = time.time_ns() // 1000
-                kind, row = parse(name, raw, ts_local)
-                writer.add(kind, row)
-                counts[f"{row['venue']}/{kind}"] += 1
+                kind, rows = parse(name, raw, ts_local)
+                if not rows:  # depth message with no level changes
+                    continue
+                venue = rows[0]["venue"]
+                if kind == "depth":
+                    if venue not in last_u:
+                        snaps.request(venue, "connect", SNAPSHOT_DELAY_S)
+                    elif not depth_in_sequence(rows, last_u[venue]):
+                        log.warning("DEPTH GAP %s after u=%s (U=%s pu=%s)", venue, last_u[venue],
+                                    rows[0]["first_update_id"], rows[0]["prev_final_update_id"])
+                        snaps.request(venue, "gap")
+                    last_u[venue] = rows[0]["final_update_id"]
+                for row in rows:
+                    writer.add(kind, row)
+                counts[f"{venue}/{kind}"] += 1
         except TimeoutError:
             log.warning("GAP %s silent for %ss, reconnecting", name, SILENCE_TIMEOUT_S)
         except websockets.ConnectionClosed as e:
@@ -136,7 +250,7 @@ async def run_connection(name: str, url: str, writer: Writer, counts: Counter) -
 
 
 async def monitor(writer: Writer, counts: Counter) -> None:
-    expected = ["binance_spot/bbo", "binance_spot/trade", "binance_um/bbo", "binance_um/trade"]
+    expected = [f"{v}/{k}" for v in ("binance_spot", "binance_um") for k in ("bbo", "trade", "depth")]
     while True:
         await asyncio.sleep(FLUSH_EVERY_S)
         await asyncio.to_thread(writer.flush)
@@ -156,8 +270,9 @@ async def monitor(writer: Writer, counts: Counter) -> None:
 
 async def amain(out: Path) -> None:
     writer, counts = Writer(out), Counter()
-    tasks = [asyncio.create_task(run_connection(n, u, writer, counts)) for n, u in CONNECTIONS.items()]
-    tasks.append(asyncio.create_task(monitor(writer, counts)))
+    snaps = Snapshotter(writer)
+    tasks = [asyncio.create_task(run_connection(n, u, writer, counts, snaps)) for n, u in CONNECTIONS.items()]
+    tasks += [asyncio.create_task(monitor(writer, counts)), asyncio.create_task(snaps.periodic())]
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)

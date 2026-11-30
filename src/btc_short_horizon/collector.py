@@ -2,6 +2,7 @@
 
 Streams: bookTicker, aggTrade, depth@100ms diffs (raw), plus REST depth snapshots;
 perp only: markPrice@1s (mark/index/funding) and forceOrder (liquidations).
+Other venues, BBO + trades only, same bbo/trade tables: Bybit and OKX (spot + perp), Hyperliquid (perp).
 The order book is rebuilt offline from snapshots + diffs; live we only check diff sequence numbers.
 
 Run: uv run collect [--out data]
@@ -38,6 +39,22 @@ CONNECTIONS = {
     "binance_um_public": "wss://fstream.binance.com/public/stream?streams=btcusdt@bookTicker/btcusdt@depth@100ms",
     "binance_um_market": "wss://fstream.binance.com/market/stream?streams=btcusdt@aggTrade/btcusdt@markPrice@1s/btcusdt@forceOrder",
 }
+# Other venues (tested live 30 Nov 2026): BBO + trades only. They subscribe by message after connecting
+# and need an application-level ping (Bybit asks for one every 20 s; OKX/Hyperliquid drop idle sockets).
+PING_EVERY_S = 20
+OKX_PERP_CT_VAL = 0.01  # BTC per BTC-USDT-SWAP contract (public/instruments ctVal); qty is stored in BTC
+_BYBIT_SUB = [{"op": "subscribe", "args": ["orderbook.1.BTCUSDT", "publicTrade.BTCUSDT"]}]
+OTHER_CONNECTIONS = {
+    "bybit_spot": ("wss://stream.bybit.com/v5/public/spot", _BYBIT_SUB, '{"op":"ping"}'),
+    "bybit_perp": ("wss://stream.bybit.com/v5/public/linear", _BYBIT_SUB, '{"op":"ping"}'),
+    "okx": ("wss://ws.okx.com:443/ws/v5/public", [{"op": "subscribe", "args": [
+        {"channel": ch, "instId": inst} for inst in ("BTC-USDT", "BTC-USDT-SWAP") for ch in ("bbo-tbt", "trades")
+    ]}], "ping"),
+    "hyperliquid_perp": ("wss://api.hyperliquid.xyz/ws", [
+        {"method": "subscribe", "subscription": {"type": t, "coin": "BTC"}} for t in ("bbo", "trades")
+    ], '{"method":"ping"}'),
+}
+OTHER_VENUES = ["bybit_spot", "bybit_perp", "okx_spot", "okx_perp", "hyperliquid_perp"]
 SNAPSHOT_URLS = {
     "binance_spot": f"https://api.binance.com/api/v3/depth?symbol={SYMBOL}&limit=1000",
     "binance_um": f"https://fapi.binance.com/fapi/v1/depth?symbol={SYMBOL}&limit=1000",
@@ -202,6 +219,68 @@ def parse(conn: str, raw: str, ts_local: int) -> tuple[str, list[dict]]:
     raise ValueError(f"unexpected stream {stream}")
 
 
+def _bbo(ts_exchange, ts_local, symbol, venue, update_id, bid, ask, mult=1.0) -> dict:
+    return {"ts_exchange": ts_exchange, "ts_local": ts_local, "symbol": symbol, "venue": venue,
+            "update_id": update_id, "bid_px": float(bid[0]), "bid_qty": float(bid[1]) * mult,
+            "ask_px": float(ask[0]), "ask_qty": float(ask[1]) * mult}
+
+
+def _trade(ts_exchange, ts_trade, ts_local, symbol, venue, trade_id, price, qty, is_buyer_maker) -> dict:
+    return {"ts_exchange": ts_exchange, "ts_trade": ts_trade, "ts_local": ts_local, "symbol": symbol,
+            "venue": venue, "agg_id": trade_id, "price": float(price), "qty": qty, "is_buyer_maker": is_buyer_maker}
+
+
+def parse_other(conn: str, raw: str, ts_local: int) -> tuple[str | None, list[dict]]:
+    """Bybit / OKX / Hyperliquid message -> (kind, rows) in the Binance bbo/trade schemas.
+
+    Acks and pongs return (None, []). Trade side is the aggressor's on all three venues, so
+    is_buyer_maker = aggressor sold. Wallet addresses and tx hashes (Hyperliquid) are dropped.
+    """
+    if raw == "pong":  # OKX
+        return None, []
+    m = json.loads(raw)
+    if conn.startswith("bybit"):
+        topic = m.get("topic", "")
+        if topic.startswith("orderbook.1."):
+            d = m["data"]  # level-1 pushes are always full snapshots: no local state needed
+            if not d["b"] or not d["a"]:
+                return None, []
+            return "bbo", [_bbo(m["cts"] * 1000, ts_local, d["s"], conn, d["u"], d["b"][0], d["a"][0])]
+        if topic.startswith("publicTrade."):
+            # perp trade ids are UUIDs, spot ids are numeric: keep the id only when it fits int64
+            return "trade", [_trade(m["ts"] * 1000, t["T"] * 1000, ts_local, t["s"], conn,
+                                    int(t["i"]) if t["i"].isdigit() else None, t["p"], float(t["v"]), t["S"] == "Sell")
+                             for t in m["data"]]
+        return None, []
+    if conn == "okx":
+        if "data" not in m:
+            return None, []
+        inst = m["arg"]["instId"]
+        venue = "okx_perp" if inst.endswith("-SWAP") else "okx_spot"
+        mult = OKX_PERP_CT_VAL if venue == "okx_perp" else 1.0
+        if m["arg"]["channel"] == "bbo-tbt":
+            d = m["data"][0]
+            if not d["bids"] or not d["asks"]:
+                return None, []
+            return "bbo", [_bbo(int(d["ts"]) * 1000, ts_local, inst, venue, d["seqId"], d["bids"][0], d["asks"][0], mult)]
+        return "trade", [_trade(int(t["ts"]) * 1000, int(t["ts"]) * 1000, ts_local, inst, venue, int(t["tradeId"]),
+                                t["px"], float(t["sz"]) * mult, t["side"] == "sell") for t in m["data"]]
+    # Hyperliquid
+    ch = m.get("channel")
+    if ch == "bbo":
+        d = m["data"]
+        bid, ask = d["bbo"]
+        if not bid or not ask:
+            return None, []
+        return "bbo", [_bbo(d["time"] * 1000, ts_local, d["coin"], conn, None,
+                            (bid["px"], bid["sz"]), (ask["px"], ask["sz"]))]
+    if ch == "trades":
+        # side "B" = aggressive buy: checked live, B trades print at the ask, A trades at the bid
+        return "trade", [_trade(t["time"] * 1000, t["time"] * 1000, ts_local, t["coin"], conn, t["tid"],
+                                t["px"], float(t["sz"]), t["side"] == "A") for t in m["data"]]
+    return None, []
+
+
 def depth_in_sequence(rows: list[dict], last_u: int) -> bool:
     """Diff continuity: perp chains via pu == previous u, spot via U == previous u + 1."""
     r = rows[0]
@@ -218,15 +297,23 @@ class Writer:
     def add(self, kind: str, row: dict) -> None:
         self.buffers[(kind, row["venue"])].append(row)
 
-    def flush(self) -> None:
+    def take(self) -> dict:
+        """Swap out the buffers. Call from the event loop thread, so no add() can race with write()."""
         buffers, self.buffers = self.buffers, defaultdict(list)
+        return buffers
+
+    def flush(self) -> None:
+        self.write(self.take())
+
+    def write(self, buffers: dict) -> None:
         for (kind, venue), rows in buffers.items():
             by_hour = defaultdict(list)
             for r in rows:
                 by_hour[datetime.fromtimestamp(r["ts_local"] / 1e6, UTC).strftime("%Y-%m-%d/%H")].append(r)
             for key, hrows in by_hour.items():
                 date, hour = key.split("/")
-                d = self.out / kind / f"venue={venue}" / f"symbol={SYMBOL}" / f"date={date}" / f"hour={hour}"
+                symbol = hrows[0]["symbol"]
+                d = self.out / kind / f"venue={venue}" / f"symbol={symbol}" / f"date={date}" / f"hour={hour}"
                 d.mkdir(parents=True, exist_ok=True)
                 path = d / f"{hrows[0]['ts_local']}.parquet"
                 tmp = path.with_suffix(".tmp")
@@ -242,12 +329,15 @@ class Snapshotter:
         self.writer = writer
         self.last: dict[str, float] = {}
         self.inflight: set[str] = set()
+        self.tasks: set[asyncio.Task] = set()  # asyncio only keeps weak refs to tasks
 
     def request(self, venue: str, reason: str, delay: float = 0) -> None:
         if venue in self.inflight:
             return
         self.inflight.add(venue)
-        asyncio.create_task(self._take(venue, reason, delay))
+        task = asyncio.create_task(self._take(venue, reason, delay))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
 
     async def _take(self, venue: str, reason: str, delay: float) -> None:
         try:
@@ -277,17 +367,36 @@ class Snapshotter:
                 self.request(venue, "periodic")
 
 
-async def run_connection(name: str, url: str, writer: Writer, counts: Counter, snaps: Snapshotter) -> None:
+async def keepalive(ws, payload: str) -> None:
+    try:
+        while True:
+            await asyncio.sleep(PING_EVERY_S)
+            await ws.send(payload)
+    except websockets.ConnectionClosed:
+        pass  # the recv loop sees the close and reconnects
+
+
+async def run_connection(name: str, url: str, writer: Writer, counts: Counter, snaps: Snapshotter,
+                         subs: list[dict] = (), ping: str | None = None) -> None:
     # `async for` on connect() reconnects with exponential backoff; websockets answers server pings itself.
+    parser = parse if name.startswith("binance") else parse_other
     async for ws in websockets.connect(url, max_queue=None):
         log.info("connected %s", name)
         last_u: dict[str, int] = {}  # per venue; reset on reconnect, a fresh snapshot re-anchors the book
+        pinger = asyncio.create_task(keepalive(ws, ping)) if ping else None
         try:
+            for s in subs:
+                await ws.send(json.dumps(s))
             while True:
                 raw = await asyncio.wait_for(ws.recv(), SILENCE_TIMEOUT_S)
                 ts_local = time.time_ns() // 1000
-                kind, rows = parse(name, raw, ts_local)
-                if not rows:  # depth message with no level changes
+                try:
+                    kind, rows = parser(name, raw, ts_local)
+                except (KeyError, ValueError, TypeError, IndexError):
+                    # an unexpected message must not kill the connection for the rest of the week
+                    log.exception("BAD MESSAGE %s: %.300s", name, raw)
+                    continue
+                if not rows:  # depth message with no level changes, or an ack/pong
                     continue
                 venue = rows[0]["venue"]
                 if kind == "depth":
@@ -305,6 +414,8 @@ async def run_connection(name: str, url: str, writer: Writer, counts: Counter, s
             log.warning("GAP %s silent for %ss, reconnecting", name, SILENCE_TIMEOUT_S)
         except websockets.ConnectionClosed as e:
             log.warning("GAP %s closed (%s), reconnecting", name, e)
+        if pinger:
+            pinger.cancel()
         await ws.close()
 
 
@@ -312,13 +423,19 @@ async def monitor(writer: Writer, counts: Counter) -> None:
     # Liquidations are left out on purpose: minutes without one are normal, not a dead stream.
     expected = [f"{v}/{k}" for v in ("binance_spot", "binance_um") for k in ("bbo", "trade", "depth")]
     expected.append("binance_um/mark_price")
+    # Other venues count too: an outage there pages us, but a silently dead subscription is worse.
+    expected += [f"{v}/{k}" for v in OTHER_VENUES for k in ("bbo", "trade")]
     while True:
         await asyncio.sleep(FLUSH_EVERY_S)
-        await asyncio.to_thread(writer.flush)
         snap = dict(counts)
         counts.clear()
         log.info("msgs/%ss %s", FLUSH_EVERY_S, snap)
         missing = [s for s in expected if not snap.get(s)]
+        try:
+            await asyncio.to_thread(writer.write, writer.take())
+        except OSError as e:  # e.g. disk full: keep collecting, and withhold the healthcheck ping
+            log.error("WRITE FAILED, %ss of data lost: %s", FLUSH_EVERY_S, e)
+            missing.append("disk write")
         for s in missing:
             log.error("NO DATA on %s in last %ss", s, FLUSH_EVERY_S)
         # Dead-man switch: healthchecks.io alerts when pings stop, which also covers a dead host.
@@ -333,6 +450,8 @@ async def amain(out: Path) -> None:
     writer, counts = Writer(out), Counter()
     snaps = Snapshotter(writer)
     tasks = [asyncio.create_task(run_connection(n, u, writer, counts, snaps)) for n, u in CONNECTIONS.items()]
+    tasks += [asyncio.create_task(run_connection(n, u, writer, counts, snaps, subs, ping))
+              for n, (u, subs, ping) in OTHER_CONNECTIONS.items()]
     tasks += [asyncio.create_task(monitor(writer, counts)), asyncio.create_task(snaps.periodic())]
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):

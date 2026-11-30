@@ -2,7 +2,7 @@ import json
 
 import pyarrow.parquet as pq
 
-from btc_short_horizon.collector import Writer, depth_in_sequence, parse
+from btc_short_horizon.collector import Writer, depth_in_sequence, parse, parse_other
 
 SPOT_BBO = {"stream": "btcusdt@bookTicker", "data": {"u": 1, "s": "BTCUSDT", "b": "100.5", "B": "2", "a": "100.6", "A": "3"}}
 UM_TRADE = {"stream": "btcusdt@aggTrade", "data": {"e": "aggTrade", "E": 1700000000001, "a": 7, "s": "BTCUSDT",
@@ -76,3 +76,58 @@ def test_writer_partitions_by_hour(tmp_path):
     files = sorted(tmp_path.rglob("*.parquet"))
     assert len(files) == 2 and not list(tmp_path.rglob("*.tmp"))
     assert "venue=binance_spot" in str(files[0]) and pq.read_table(files[0]).num_rows == 1
+
+
+# Other venues: real messages captured 30 Nov 2026 (trimmed).
+BYBIT_BBO = ('{"topic":"orderbook.1.BTCUSDT","ts":1796060180976,"type":"snapshot","data":{"s":"BTCUSDT",'
+             '"b":[["58983.1","1.058"]],"a":[["58983.2","2.424"]],"u":29390195,"seq":858553465214},"cts":1796060180973}')
+BYBIT_PERP_TRADE = ('{"topic":"publicTrade.BTCUSDT","type":"snapshot","ts":1796060181877,"data":[{"T":1796060181876,'
+                    '"s":"BTCUSDT","S":"Buy","v":"0.001","p":"58983.20","i":"1105e789-20d1-50a2-b79b-e2ff08a05254"}]}')
+OKX_SWAP_BBO = ('{"arg":{"channel":"bbo-tbt","instId":"BTC-USDT-SWAP"},"data":[{"asks":[["58980","515.03","0","36"]],'
+                '"bids":[["58979.9","518.97","0","33"]],"ts":"1796060181309","seqId":359067389667}]}')
+OKX_SPOT_TRADE = ('{"arg":{"channel":"trades","instId":"BTC-USDT"},"data":[{"instId":"BTC-USDT","tradeId":"1093206056",'
+                  '"px":"59010.6","sz":"0.00078124","side":"sell","ts":"1796060182568","count":"2"}]}')
+HL_BBO = ('{"channel":"bbo","data":{"coin":"BTC","time":1796060206208,"bbo":[{"px":"59012.0","sz":"12.98962","n":42},'
+          '{"px":"59013.0","sz":"0.00024","n":1}]}}')
+HL_TRADE = ('{"channel":"trades","data":[{"coin":"BTC","side":"A","px":"59009.0","sz":"0.09039","time":1796060192689,'
+            '"hash":"0xa652","tid":741002902788691,"users":["0xbb16","0x10aa"]}]}')
+
+
+def test_bybit_bbo_and_uuid_trade_id():
+    kind, [row] = parse_other("bybit_perp", BYBIT_BBO, 42)
+    assert kind == "bbo" and row["venue"] == "bybit_perp" and row["ts_exchange"] == 1796060180973000
+    assert (row["bid_px"], row["ask_qty"]) == (58983.1, 2.424)
+    kind, [t] = parse_other("bybit_perp", BYBIT_PERP_TRADE, 42)
+    assert kind == "trade" and t["agg_id"] is None and t["is_buyer_maker"] is False and t["qty"] == 0.001
+
+
+def test_okx_perp_qty_in_btc_and_venue_split():
+    kind, [row] = parse_other("okx", OKX_SWAP_BBO, 42)
+    assert kind == "bbo" and row["venue"] == "okx_perp" and row["symbol"] == "BTC-USDT-SWAP"
+    assert abs(row["ask_qty"] - 5.1503) < 1e-9  # 515.03 contracts x 0.01 BTC
+    kind, [t] = parse_other("okx", OKX_SPOT_TRADE, 42)
+    assert t["venue"] == "okx_spot" and t["qty"] == 0.00078124 and t["is_buyer_maker"] is True
+
+
+def test_hyperliquid_drops_wallets():
+    kind, [row] = parse_other("hyperliquid_perp", HL_BBO, 42)
+    assert kind == "bbo" and row["update_id"] is None and row["bid_px"] == 59012.0
+    kind, [t] = parse_other("hyperliquid_perp", HL_TRADE, 42)
+    assert t["is_buyer_maker"] is True and "users" not in t and "hash" not in t
+
+
+def test_acks_and_pongs_are_ignored():
+    assert parse_other("okx", "pong", 0) == (None, [])
+    assert parse_other("okx", '{"event":"subscribe","arg":{"channel":"trades","instId":"BTC-USDT"}}', 0) == (None, [])
+    assert parse_other("bybit_spot", '{"success":true,"ret_msg":"pong","op":"ping"}', 0) == (None, [])
+    assert parse_other("hyperliquid_perp", '{"channel":"pong"}', 0) == (None, [])
+
+
+def test_take_then_write_matches_flush(tmp_path):
+    w = Writer(tmp_path)
+    kind, rows = parse("binance_spot", json.dumps(SPOT_BBO), 1700000000000000)
+    w.add(kind, rows[0])
+    buffers = w.take()
+    w.add(kind, rows[0])  # lands in the fresh buffer, not in the one being written
+    w.write(buffers)
+    assert len(list(tmp_path.rglob("*.parquet"))) == 1 and len(w.buffers[(kind, "binance_spot")]) == 1

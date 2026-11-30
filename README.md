@@ -2,19 +2,19 @@
 
 ## Collector
 
-Captures BTCUSDT spot + USD-M perp from Binance into
+Captures BTC spot + perp from Binance (full detail) and Bybit, OKX, Hyperliquid (top of book + trades) into
 `data/<table>/venue=…/symbol=…/date=…/hour=…/*.parquet` (UTC partitions):
 
 | Table | Source | Venues |
 |---|---|---|
-| `bbo` | `@bookTicker` | spot, perp |
-| `trade` | `@aggTrade` | spot, perp |
-| `depth` | `@depth@100ms` diffs, one row per changed level | spot, perp |
-| `depth_snapshot` | REST depth, 1000 levels/side: on connect, on a sequence gap, every 5 min | spot, perp |
-| `mark_price` | `@markPrice@1s`: mark, index, funding rate | perp |
-| `liquidation` | `@forceOrder`: at most the latest liquidation per second (a sample) | perp |
+| `bbo` | Binance `@bookTicker`; Bybit `orderbook.1`; OKX `bbo-tbt`; Hyperliquid `bbo` | Binance, Bybit, OKX: spot + perp; Hyperliquid: perp |
+| `trade` | Binance `@aggTrade`; Bybit `publicTrade`; OKX `trades`; Hyperliquid `trades` (wallets dropped) | same |
+| `depth` | Binance `@depth@100ms` diffs, one row per changed level | Binance spot, perp |
+| `depth_snapshot` | Binance REST depth, 1000 levels/side: on connect, on a sequence gap, every 5 min | Binance spot, perp |
+| `mark_price` | Binance `@markPrice@1s`: mark, index, funding rate | Binance perp |
+| `liquidation` | Binance `@forceOrder`: at most the latest liquidation per second (a sample) | Binance perp |
 
-Every row has `ts_local` (µs, receive time) and, where Binance provides one, `ts_exchange`.
+Every row has `ts_local` (µs, receive time) and, where the venue provides one, `ts_exchange`.
 Gaps and per-stream message rates are logged to `data/collector.log`.
 
 ```

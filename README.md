@@ -2,13 +2,13 @@
 
 ## Collector
 
-Captures BTC spot + perp from Binance (full detail) and Bybit, OKX, Hyperliquid (top of book + trades) into
+Captures BTC spot + perp from Binance (full detail) and Bybit, OKX, Hyperliquid, Coinbase (top of book + trades) into
 `data/<table>/venue=…/symbol=…/date=…/hour=…/*.parquet` (UTC partitions):
 
 | Table | Source | Venues |
 |---|---|---|
-| `bbo` | Binance `@bookTicker`; Bybit `orderbook.1`; OKX `bbo-tbt`; Hyperliquid `bbo` | Binance, Bybit, OKX: spot + perp; Hyperliquid: perp |
-| `trade` | Binance `@aggTrade`; Bybit `publicTrade`; OKX `trades`; Hyperliquid `trades` (wallets dropped) | same |
+| `bbo` | Binance `@bookTicker`; Bybit `orderbook.1`; OKX `bbo-tbt`; Hyperliquid `bbo`; Coinbase: top of a live `level2` book | Binance, Bybit, OKX: spot + perp; Hyperliquid: perp; Coinbase: BTC-USD spot |
+| `trade` | Binance `@aggTrade`; Bybit `publicTrade`; OKX `trades`; Hyperliquid `trades` (wallets dropped); Coinbase `market_trades` | same |
 | `depth` | Binance `@depth@100ms` diffs, one row per changed level | Binance spot, perp |
 | `depth_snapshot` | Binance REST depth, 1000 levels/side: on connect, on a sequence gap, every 5 min | Binance spot, perp |
 | `mark_price` | Binance `@markPrice@1s`: mark, index, funding rate | Binance perp |

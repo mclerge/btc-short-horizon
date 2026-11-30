@@ -2,7 +2,9 @@ import json
 
 import pyarrow.parquet as pq
 
-from btc_short_horizon.collector import Writer, depth_in_sequence, parse, parse_other
+import pytest
+
+from btc_short_horizon.collector import CoinbaseL2, SequenceGap, Writer, _rfc3339_us, depth_in_sequence, parse, parse_other
 
 SPOT_BBO = {"stream": "btcusdt@bookTicker", "data": {"u": 1, "s": "BTCUSDT", "b": "100.5", "B": "2", "a": "100.6", "A": "3"}}
 UM_TRADE = {"stream": "btcusdt@aggTrade", "data": {"e": "aggTrade", "E": 1700000000001, "a": 7, "s": "BTCUSDT",
@@ -131,3 +133,34 @@ def test_take_then_write_matches_flush(tmp_path):
     w.add(kind, rows[0])  # lands in the fresh buffer, not in the one being written
     w.write(buffers)
     assert len(list(tmp_path.rglob("*.parquet"))) == 1 and len(w.buffers[(kind, "binance_spot")]) == 1
+
+
+def _cb_l2(seq, kind, updates, t="2026-11-30T18:25:10.000001Z"):
+    return json.dumps({"channel": "l2_data", "timestamp": t, "sequence_num": seq, "events": [{
+        "type": kind, "product_id": "BTC-USD",
+        "updates": [{"side": s, "event_time": t, "price_level": p, "new_quantity": q} for s, p, q in updates]}]})
+
+
+def test_rfc3339_ns_to_us():
+    assert _rfc3339_us("2026-11-30T18:25:10.057708798Z") - _rfc3339_us("2026-11-30T18:25:10Z") == 57708
+
+
+def test_coinbase_book_emits_bbo_only_when_top_changes():
+    cb = CoinbaseL2()
+    kind, [row] = cb.parse("coinbase", _cb_l2(1, "snapshot", [("bid", "100", "1"), ("bid", "99", "2"), ("offer", "101", "3")]), 0)
+    assert kind == "bbo" and (row["bid_px"], row["ask_px"], row["venue"]) == (100.0, 101.0, "coinbase_spot")
+    assert cb.parse("coinbase", _cb_l2(2, "update", [("bid", "98", "5")]), 0) == (None, [])  # deep level only
+    _, [row] = cb.parse("coinbase", _cb_l2(3, "update", [("bid", "100", "0")]), 0)  # best bid removed
+    assert row["bid_px"] == 99.0 and row["bid_qty"] == 2.0
+    with pytest.raises(SequenceGap):
+        cb.parse("coinbase", _cb_l2(5, "update", [("bid", "99", "1")]), 0)
+
+
+def test_coinbase_trades_skip_replayed_snapshot_and_side_is_maker():
+    cb = CoinbaseL2()
+    tr = {"product_id": "BTC-USD", "trade_id": "7", "price": "100", "size": "0.5", "time": "2026-11-30T18:25:09.9Z", "side": "BUY"}
+    msg = lambda seq, kind: json.dumps({"channel": "market_trades", "timestamp": "2026-11-30T18:25:10Z",
+                                        "sequence_num": seq, "events": [{"type": kind, "trades": [tr]}]})
+    assert cb.parse("coinbase", msg(1, "snapshot"), 0) == ("trade", [])
+    _, [t] = cb.parse("coinbase", msg(2, "update"), 0)
+    assert t["is_buyer_maker"] is True and t["agg_id"] == 7  # maker side BUY = a seller hit the bid

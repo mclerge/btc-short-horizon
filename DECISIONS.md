@@ -53,3 +53,16 @@ Rejected:
 - Before this I had planned to keep everything from 2 Dec for the test. No test was run on it, so I moved the
   split to have more development data.
 - 3 days out of ~6.5 is more than the 20 % in the brief: more events for the test, which needs them.
+
+## 2 Dec: Baseline
+
+Metrics, for both horizons (brief §5.1):
+- R²_zero = 1 − Σ(y − ŷ)² / Σy²: the benchmark is "predict 0" (the price doesn't move), not the classic R²'s mean ȳ.
+  ȳ is the mean of the test set, known only afterwards. R²_zero ≥ R², the gap is n·ȳ², i.e. a trend in the test
+  data: on 30 Nov–1 Dec, y30 gives 0.0084 vs 0.0070.
+- So the ridge has no intercept: an intercept would learn the trend of the training days and carry it into the
+  test days.
+- IC: Pearson correlation of y and ŷ, plus Spearman (less driven by the few big moves).
+- Directional accuracy only when |y| > θ, θ = 1 bp at 5 s (keeps ~46 % of y5) and 2 bp at 30 s (~65 % of y30):
+  20 % of y5 are exactly 0, so the plain hit rate is mostly about non-moves.
+- RMSE in bp.

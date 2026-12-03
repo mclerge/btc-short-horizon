@@ -80,3 +80,34 @@ Metrics, for both horizons (brief §5.1):
 - Cause fixed on the VPS: 2 GB swap added (1 GB RAM, no swap before).
 - Liquidations lost in the incident were in the busiest burst of the sample. The test in section 5 runs without
   them and says so.
+
+## 3 Dec: Model
+
+Written before any evaluation data exists (4 Dec 00:00 UTC). Notebook section 4.
+
+Validation:
+- Walk-forward on 10 blocks of equal time (~7 h), train on all earlier blocks, test on the next: 9 folds. Purge
+  60 s at the edge. Standardization on train rows only. Ridge α = 0.01, no intercept.
+- 10 blocks fixed before looking at scores: fewer hides stability over time, more makes each fold noise.
+- Comparing two models: same seconds, ΔR²_zero with a block-bootstrap CI95 (30 min blocks), Diebold-Mariano with
+  the HLN correction, and folds won. When a table holds several tests, a p-value counts only below 0.05 / tests.
+
+Features:
+- The brief's 7 features stay the reported baseline.
+- `ret_1s` instead of or next to `ret_5s`: no significant difference. Rejected.
+- `lqi_spot = ln(Qb/Qa)` on the spot book: the log-odds form of the queue imbalance (queue-depletion literature).
+  I tried it on 30 Nov–1 Dec; it held on 2–3 Dec (+0.0015 R²_zero at 5 s, 9/9 folds). Not significant at 30 s.
+- Final model: `qi_spot`, `qi_perp`, `basis_dev`, `lqi_spot`. Rule: keep a feature if dropping it costs R²_zero
+  with a CI95 above 0 at one horizon at least. It ties the full 8 at 5 s and is a little better at 30 s.
+- This rule was read on the same folds that score it, so the development result is optimistic.
+
+On the evaluation days (4–6 Dec), once:
+- Three models, unchanged: the brief's 7, the full 8 (7 + `lqi_spot`), the final 4.
+- Each is trained once on all development data (30 Nov–3 Dec, standardization included) and predicts 4–6 Dec
+  without refitting.
+- Reported: the brief's metrics pooled and per day, both horizons; final 4 against the brief's 7 and against
+  the full 8 with the test above.
+- Directional accuracy also for θ = 0.5, 1, 2 and 3 bp, to show how much it depends on θ.
+- The final model is the one I put forward. If the full 8 beats it on the evaluation days, I report that and do
+  not switch.
+- Nothing above (features, α, blocks, θ, the data rules) changes after seeing 4–6 Dec.

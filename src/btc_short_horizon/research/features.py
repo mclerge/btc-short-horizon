@@ -46,3 +46,30 @@ def baseline(df):
     })
     X.iloc[:WARMUP_S] = np.nan
     return X
+
+
+def liquidations(liq, index, w=30):
+    """Signed count of perp liquidations over the last w seconds, t included: +1 forced buy, −1 forced sell.
+
+    liq: quality.liquidations output (`sec` = first grid second it was received, so causal)."""
+    s = liq.side.map({"BUY": 1, "SELL": -1}).groupby(liq.sec).sum()
+    return s.reindex(index, fill_value=0).rolling(w, min_periods=1).sum()
+
+
+def liquidation_family(liq, index):
+    """The 5 liquidation features of notebook 5.2 (DECISIONS 3 Dec), all causal. liq: quality.liquidations output."""
+    buy, sell = liq[liq.side == "BUY"], liq[liq.side == "SELL"]
+
+    def per_sec(x, by, w):
+        return x.groupby(by).sum().reindex(index, fill_value=0).rolling(w, min_periods=1).sum()
+
+    ones = lambda l: pd.Series(1.0, index=l.index)
+    t = pd.Series(index, index=index)
+    last_buy = t.where(t.isin(buy.sec)).ffill()
+    return pd.DataFrame({
+        "liq_buy_any_30s": (per_sec(ones(buy), buy.sec, 30) > 0).astype(float),
+        "liq_sell_any_30s": (per_sec(ones(sell), sell.sec, 30) > 0).astype(float),
+        "liq_buy_size_30s": np.log1p(per_sec(buy.qty * buy.avg_price, buy.sec, 30)),
+        "liq_buy_decay": (0.5 ** ((t - last_buy) / 30)).fillna(0.0),
+        "liq_burst_10s": (per_sec(ones(liq), liq.sec, 10) >= 3).astype(float),
+    })

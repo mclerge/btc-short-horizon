@@ -4,6 +4,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .data import mid
+
 THETA = {5: 1.0, 30: 2.0}  # bp: directional accuracy only on |y| > theta
 N_BLOCKS = 10  # walk-forward: train on blocks < k, test on block k (9 folds)
 PURGE_S = 60  # drop train rows whose label (<= 30 s ahead) reaches into the test block
@@ -124,3 +126,63 @@ def compare(oos_a, oos_b, block_s=BOOT_BLOCK_S, n_boot=N_BOOT, seed=0):
                    "DM_stat": stat, "p_value": p,
                    "folds_won": f"{int((per_fold.b < per_fold.a).sum())}/{len(per_fold)}"}
     return pd.DataFrame.from_dict(rows, orient="index").rename_axis("h")
+
+
+def matched_effect(df, liq, horizons=(5, 30, 60), move_s=30, vol_s=300, gap_s=60, q=5, ahead=False, size=False,
+                   block_s=BOOT_BLOCK_S, n_boot=N_BOOT, seed=0):
+    """Spot mid move after a liquidation second, minus the same move after matched control seconds (DECISIONS 3 Dec).
+
+    Matching: q x q cells of the past move_s spot mid move (signed) and the std of 1 s returns over vol_s, both
+    known at t. Controls: seconds of the same cell with no liquidation in the last gap_s (t included). ahead=True
+    also drops controls followed by one within gap_s: the rule planned in DECISIONS (3 Dec), which picks controls
+    on their own future (a big move that went on triggers a liquidation, so it leaves the controls). Each liquidation is
+    compared with the mean of its cell's controls. Seconds holding both a forced buy and a forced sell are dropped.
+    Outcomes in bp, signed so that + = in the direction of the forced order; size=True uses |move| instead (does a
+    liquidation announce a bigger move, either way?). vol_liq / vol_ctrl: median past vol, to see the match. CI95 and p-value from
+    the std of a block bootstrap of the liquidation differences (blocks of block_s seconds), both normal, so they agree.
+    """
+    logm = np.log(mid(df))
+    r1 = (1e4 * logm.diff()).where(df.fresh & df.fresh.shift(1, fill_value=False))
+    state = pd.DataFrame({"move": 1e4 * (logm - logm.shift(move_s)),
+                          "vol": r1.rolling(vol_s, min_periods=vol_s * 2 // 3).std()})
+    state = state[df.fresh & df.fresh.shift(move_s, fill_value=False)].dropna()
+    cell = pd.qcut(state.move, q, labels=False) * q + pd.qcut(state.vol, q, labels=False)
+    fut = pd.DataFrame({h: (1e4 * (logm.shift(-h) - logm)).where(df.fresh.shift(-h, fill_value=False))
+                        for h in horizons})
+    if size:
+        fut = fut.abs()
+
+    hit = pd.Series(df.index.isin(liq.sec), index=df.index)
+    near = hit.rolling(2 * gap_s + 1, center=True, min_periods=1) if ahead else hit.rolling(gap_s + 1, min_periods=1)
+    near = near.max().astype(bool)
+    ctrl = cell[~near.reindex(cell.index).to_numpy()]
+    ctrl_mean = fut.reindex(ctrl.index).groupby(ctrl).mean()
+    ctrl_state = state.loc[ctrl.index].groupby(ctrl).median()
+
+    sgn = liq.side.map({"BUY": 1, "SELL": -1}).groupby(liq.sec).mean()
+    sgn = sgn[(sgn.abs() == 1) & sgn.index.isin(cell.index)]  # one side only, matchable second
+    rng = np.random.default_rng(seed)
+    rows = {}
+    for name, s in (("forced buy", 1), ("forced sell", -1)):
+        ev = sgn.index[sgn == s]
+        if not len(ev):
+            continue
+        k = 1 if size else s
+        for h in horizons:
+            d = k * (fut.loc[ev, h].to_numpy() - ctrl_mean[h].reindex(cell[ev]).to_numpy())
+            keep = ~np.isnan(d)
+            secs, y = ev[keep], k * fut.loc[ev[keep], h]
+            g = pd.Series(d[keep]).groupby((secs - secs.min()) // block_s)
+            sums, cnt = g.sum().to_numpy(), g.size().to_numpy()
+            i = rng.integers(0, len(sums), size=(n_boot, len(sums)))
+            boot = sums[i].sum(axis=1) / cnt[i].sum(axis=1)
+            diff, se = d[keep].mean(), boot.std()
+            rows[(name, h)] = {"n_liq": len(ev), "n_used": int(keep.sum()),
+                               "move30_liq": state.move[secs].median(),
+                               "move30_ctrl": ctrl_state.move.reindex(cell[secs]).median(),
+                               "vol_liq": state.vol[secs].median(),
+                               "vol_ctrl": ctrl_state.vol.reindex(cell[secs]).median(),
+                               "liq_bp": y.mean(), "ctrl_bp": y.mean() - diff, "diff_bp": diff,
+                               "CI95_lo": diff - 1.96 * se, "CI95_hi": diff + 1.96 * se,
+                               "p_value": 2 * stats.norm.sf(abs(diff / se))}
+    return pd.DataFrame.from_dict(rows, orient="index").rename_axis(["side", "h"])

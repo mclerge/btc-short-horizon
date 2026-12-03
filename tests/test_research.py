@@ -68,3 +68,70 @@ def test_compare_is_paired_and_signed():
     assert np.isclose(ab.dR2, -ba.dR2) and np.isclose(ab.DM_stat, -ba.DM_stat)
     with np.errstate(invalid="ignore"):  # identical models: DM is 0/0
         assert evaluate.compare(a, a).loc[5].dR2 == 0
+
+
+def test_matched_effect_finds_a_planted_push():
+    df = grid_frame(n=40_000, seed=2)
+    rng = np.random.default_rng(3)
+    buys = np.sort(rng.choice(np.arange(400, 39_900, 200), 60, replace=False))
+    sells = np.setdiff1d(np.arange(500, 39_900, 400), buys)[:60]
+    push = np.zeros(len(df))
+    for t in buys:
+        push[t + 1:] += 2e-4  # +2 bp one second after each forced buy, never reverts
+    for v in ("spot", "perp"):
+        for c in ("bid_px", "ask_px"):
+            df[f"{v}_{c}"] *= np.exp(push)
+    liq = pd.DataFrame({"sec": np.r_[buys, sells], "side": ["BUY"] * len(buys) + ["SELL"] * len(sells)})
+    out = evaluate.matched_effect(df, liq, n_boot=500)
+    b, s = out.loc[("forced buy", 5)], out.loc[("forced sell", 5)]
+    assert abs(b.diff_bp - 2) < 0.5 and b.CI95_lo > 0 and b.p_value < 1e-3
+    assert s.CI95_lo < 0 < s.CI95_hi  # nothing planted after forced sells
+    assert out.n_used.max() <= 60
+
+
+def test_liquidation_feature_is_signed_and_causal():
+    liq = pd.DataFrame({"sec": [10, 10, 20], "side": ["BUY", "BUY", "SELL"]})
+    f = features.liquidations(liq, pd.RangeIndex(60), w=30)
+    assert f[9] == 0 and f[10] == 2 and f[20] == 1 and f[39] == 1 and f[40] == -1 and f[50] == 0
+
+
+def test_liquidation_family():
+    liq = pd.DataFrame({"sec": [10, 12, 13, 13, 50], "side": ["BUY", "SELL", "SELL", "BUY", "SELL"],
+                        "qty": [1.0, 1, 1, 2, 1], "avg_price": [100.0, 100, 100, 100, 100]})
+    f = features.liquidation_family(liq, pd.RangeIndex(80))
+    assert f.liq_buy_any_30s[9] == 0 and f.liq_buy_any_30s[10] == 1 and f.liq_buy_any_30s[42] == 1
+    assert f.liq_buy_any_30s[43] == 0 and f.liq_sell_any_30s[79] == 1
+    assert np.isclose(f.liq_buy_size_30s[13], np.log1p(300))
+    assert f.liq_buy_decay[9] == 0 and f.liq_buy_decay[13] == 1 and np.isclose(f.liq_buy_decay[43], 0.5)
+    assert f.liq_burst_10s[12] == 0 and f.liq_burst_10s[13] == 1 and f.liq_burst_10s[23] == 0
+
+
+def test_matched_controls_do_not_look_ahead():
+    # Random walk, no effect: "forced buys" are just seconds after a big rise. Dropping controls followed by a
+    # liquidation (ahead=True) keeps the big rises that did not go on, which fakes an effect; past-only does not.
+    df = grid_frame(n=100_000, seed=4)
+    logm = np.log(data.mid(df))
+    move = logm - logm.shift(30)
+    liq = pd.DataFrame({"sec": move.index[move > move.quantile(0.98)][::3], "side": "BUY"})
+    fake = evaluate.matched_effect(df, liq, horizons=(30,), n_boot=500, ahead=True).loc[("forced buy", 30)]
+    past = evaluate.matched_effect(df, liq, horizons=(30,), n_boot=500).loc[("forced buy", 30)]
+    assert fake.CI95_lo > 0
+    assert past.CI95_lo < 0 < past.CI95_hi
+
+
+def test_matched_effect_size_sees_a_bigger_move_either_way():
+    # After each forced buy, a ±4 bp jump of random sign: the signed effect is ~0, the size effect is not
+    df = grid_frame(n=40_000, seed=5)
+    rng = np.random.default_rng(6)
+    buys = np.arange(400, 39_900, 300)
+    jump = np.zeros(len(df))
+    for t in buys:
+        jump[t + 1:] += rng.choice([-4e-4, 4e-4])
+    for v in ("spot", "perp"):
+        for c in ("bid_px", "ask_px"):
+            df[f"{v}_{c}"] *= np.exp(jump)
+    liq = pd.DataFrame({"sec": buys, "side": "BUY"})
+    signed = evaluate.matched_effect(df, liq, horizons=(5,), n_boot=500).loc[("forced buy", 5)]
+    size = evaluate.matched_effect(df, liq, horizons=(5,), n_boot=500, size=True).loc[("forced buy", 5)]
+    assert signed.CI95_lo < 0 < signed.CI95_hi
+    assert size.diff_bp > 1.5 and size.CI95_lo > 0

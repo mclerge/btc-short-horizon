@@ -111,3 +111,34 @@ On the evaluation days (4–6 Dec), once:
 - The final model is the one I put forward. If the full 8 beats it on the evaluation days, I report that and do
   not switch.
 - Nothing above (features, α, blocks, θ, the data rules) changes after seeing 4–6 Dec.
+
+## 3 Dec: Liquidation test (matching)
+
+Written before coding the test. Notebook section 5. Refines "same move in the last 30 s" above.
+
+- A liquidation second is compared with control seconds matched on two things known at t: the Binance spot mid
+  move over the last 30 s (signed) and its realized volatility over the last 5 min (std of 1 s returns).
+- Why the volatility too: liquidations cluster in busy periods, and in busy periods the next 5–60 s move more and
+  mean-revert more. Matching on the 30 s move alone would credit the liquidation with the regime.
+- Cells: quintiles of each variable, cut on all fresh development seconds: 25 cells.
+- Controls: fresh seconds of the same cell, at least 60 s from any liquidation (so their outcome isn't one).
+  Each liquidation is compared with the mean of its cell's controls.
+- Liquidations without a control in their cell are dropped and counted in the notebook.
+- Outcome: Binance spot mid move 5, 30 and 60 s later, in bp, signed so that + means "in the direction of the
+  forced order". Forced buys and forced sells separately.
+- Test: mean difference (liquidation minus controls), block-bootstrap CI95 (30 min blocks). 2 sides × 3 horizons
+  = 6 tests, a p-value counts only below 0.05 / 6. The rule for "I'm wrong" is the one written above.
+- Known limit: liquidations sit mostly in the top cells, where the quintile spans a wide range of moves, so the
+  match is coarsest where it matters most. I report the median 30 s move of liquidations and controls side by side.
+
+## 3 Dec: Liquidation features (development data only)
+
+Written after seeing notebook 5.1–5.3 (signed count and split counts did not help), before running these.
+
+- One closed family of 5 features, each added alone to the final 4 and compared with `evaluate.compare`:
+  `liq_buy_any_30s` (bool), `liq_sell_any_30s` (bool), `liq_buy_size_30s` (ln(1 + forced-buy notional, USDT, last
+  30 s)), `liq_buy_decay` (2^(−age/30 s) since the last forced buy, 0 before any), `liq_burst_10s` (bool, ≥ 3
+  liquidations in the last 10 s, both sides).
+- 5 features × 2 horizons = 10 tests: a p-value counts only below 0.05 / 10 = 0.005. All 10 results are reported.
+- Chosen after 5.1, so a pass is exploratory. Whether one enters the evaluation days is decided separately, before
+  4 Dec 00:00 UTC.

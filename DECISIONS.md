@@ -66,3 +66,17 @@ Metrics, for both horizons (brief §5.1):
 - Directional accuracy only when |y| > θ, θ = 1 bp at 5 s (keeps ~46 % of y5) and 2 bp at 30 s (~65 % of y30):
   20 % of y5 are exactly 0, so the plain hit rate is mostly about non-moves.
 - RMSE in bp.
+
+## 3 Dec: Data hygiene
+
+- A second is usable when the spot and perp BBO are at most 2 s old on my clock, and the perp BBO is at most 2 s
+  old on Binance's clock. The second rule came from 3 Dec: the collector ran out of memory, restarted, and fell
+  ~10 s behind while messages kept arriving, so they looked fresh on my clock.
+- Only the perp is checked on Binance's clock (spot `bookTicker` has no exchange time). It can drop seconds where
+  the spot was fine; I accept that.
+- Gaps are dropped, never filled. Cost on development data: 0.47 % of seconds.
+- Fixed before the evaluation days. On 4–6 Dec the same checks run on data quality only, and nothing is changed
+  after seeing the results.
+- Cause fixed on the VPS: 2 GB swap added (1 GB RAM, no swap before).
+- Liquidations lost in the incident were in the busiest burst of the sample. The test in section 5 runs without
+  them and says so.

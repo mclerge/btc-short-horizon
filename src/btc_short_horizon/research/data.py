@@ -36,7 +36,7 @@ def per_second(root, table, venue, cols, agg, end):
 
 
 def bbo(root, venue, end):
-    cols = ["bid_px", "bid_qty", "ask_px", "ask_qty"]
+    cols = ["bid_px", "bid_qty", "ask_px", "ask_qty", "ts_exchange"]
     return per_second(root, "bbo", venue, cols, lambda t: t.groupby("sec")[cols].last(), end)
 
 
@@ -59,7 +59,11 @@ def load(root, end):
     """Binance spot + perp BBO and trades on a 1 s grid, for every second before `end` (UTC, e.g. "2026-12-04").
 
     Columns: spot_/perp_ bid_px, bid_qty, ask_px, ask_qty, buy, sell, last_px; `fresh` = both BBOs at most
-    MAX_STALE_S old. Seconds without trades have buy = sell = 0.
+    MAX_STALE_S old on the local clock, and the perp BBO at most MAX_STALE_S old on Binance's clock: the second test
+    catches a collector that is behind (3 Dec 10:00-10:05, ~10 s lag) while messages still arrive. Spot `bookTicker`
+    has no exchange time, so only the perp is checked on Binance's clock: this can drop seconds where the spot was
+    fine, and would miss a lag on the spot alone. Seconds without trades have
+    buy = sell = 0.
     """
     end = pd.Timestamp(end, tz="UTC")
     books = {v: bbo(root, venue, end) for v, venue in VENUES.items()}
@@ -70,6 +74,9 @@ def load(root, end):
     cols, fresh = [], True
     for v, venue in VENUES.items():
         book, age = on_grid(books[v], grid)
+        ts_ex = book.pop("ts_exchange")
+        if v == "perp":
+            fresh = fresh & (grid - ts_ex / 1e6 <= MAX_STALE_S)
         tr = trades(root, venue, end).reindex(grid)
         tr[["buy", "sell"]] = tr[["buy", "sell"]].fillna(0.0)
         tr["last_px"] = tr.last_px.ffill()

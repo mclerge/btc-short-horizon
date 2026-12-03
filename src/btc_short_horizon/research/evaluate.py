@@ -60,3 +60,24 @@ def walk_forward(X, Y, n_blocks=N_BLOCKS, purge_s=PURGE_S, alpha=RIDGE_ALPHA):
 def pooled(oos):
     """Headline metrics on all out-of-sample predictions, one row per horizon."""
     return pd.DataFrame({h: metrics(g.y.to_numpy(), g.p.to_numpy(), THETA[h]) for h, g in oos.groupby("h")}).T
+
+
+def labels_summary(Y, n_blocks=N_BLOCKS):
+    """One column per horizon: shape of the target and how much independent data it really holds."""
+    out = {}
+    for col in Y:
+        h = int(col[1:])
+        y = Y[col].dropna()
+        y2 = (y ** 2).sort_values(ascending=False)
+        n_eff = len(y) / h  # overlapping labels: y_h(t) and y_h(t+1) share h-1 of their h seconds
+        out[col] = {
+            "n": len(y),
+            "std_bp": y.std(),
+            "excess_kurtosis": y.kurt(),
+            "zero": (y == 0).mean(),
+            "top1%_share_of_sum_y2": y2.iloc[: len(y) // 100].sum() / y2.sum(),
+            "above_theta": (y.abs() > THETA[h]).mean(),
+            "n_eff": n_eff,
+            "IC_se_per_block": 1 / np.sqrt(n_eff / n_blocks),
+        }
+    return pd.DataFrame(out)

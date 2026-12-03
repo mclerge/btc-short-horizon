@@ -45,3 +45,12 @@ def test_walk_forward_recovers_a_planted_signal():
     Y = pd.DataFrame({"y5": 2 * X.x + np.random.default_rng(2).normal(size=5000)})
     folds, oos = evaluate.walk_forward(X, Y, n_blocks=5, purge_s=60)
     assert len(folds) == 4 and evaluate.pooled(oos).loc[5, "R2_zero"] > 0.7
+
+
+def test_labels_summary_counts_overlap_and_zeros():
+    Y = pd.DataFrame({"y5": [0.0, 0.0, 2.0, -2.0] * 25, "y30": [1.0, -3.0, np.nan, 3.0] * 25})
+    s = evaluate.labels_summary(Y, n_blocks=1)
+    assert s.loc["n", "y5"] == 100 and s.loc["n", "y30"] == 75  # NaN (gaps) dropped
+    assert s.loc["zero", "y5"] == 0.5
+    assert s.loc["above_theta", "y5"] == 0.5 and np.isclose(s.loc["above_theta", "y30"], 2 / 3)
+    assert s.loc["n_eff", "y5"] == 20 and s.loc["n_eff", "y30"] == 2.5

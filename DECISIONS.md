@@ -142,3 +142,49 @@ Written after seeing notebook 5.1–5.3 (signed count and split counts did not h
 - 5 features × 2 horizons = 10 tests: a p-value counts only below 0.05 / 10 = 0.005. All 10 results are reported.
 - Chosen after 5.1, so a pass is exploratory. Whether one enters the evaluation days is decided separately, before
   4 Dec 00:00 UTC.
+
+## 3 Dec (evening): Liquidation test, control rule corrected
+
+Written after seeing 5.1. Notebook 5.1.
+
+- The planned rule, "controls at least 60 s from any liquidation", also looked 60 s into the future: a big move that
+  goes on triggers a liquidation and leaves the controls, so the controls kept were chosen on their outcome and
+  fell back more than they should.
+- A placebo shows it: on a random walk where liquidations do nothing, the planned rule finds +1.6 bp at 30 s,
+  p < 0.001, the same as on the real data.
+- New rule: a control has no liquidation in the last 60 s, t included (past only, known at t). Everything else
+  is unchanged (cells, outcomes, test, 6 tests at 0.05 / 6). The planned table stays in the notebook, next to the
+  corrected one.
+- With it, forced buys: +0.91 bp at 30 s, p 0.10; nothing passes at 5 or 30 s on quintiles or deciles. By the
+  rule of 2 Dec, the hypothesis is refuted.
+- Cost: a past-only control can be followed by a liquidation, which can only understate an effect.
+
+## 3 Dec (evening): No liquidation feature on the evaluation days
+
+- None of the liquidation features (signed count, split counts, the closed family of 5) enters the evaluation
+  days. The three models of "3 Dec: Model" stay as they are.
+
+## 3 Dec (evening): Can liquidations forecast the size of the move?
+
+Written before running anything on it. Follows notebook 5.3: a liquidation says nothing about the direction of the
+next move, but against matched moments the move is larger, either way. So I ask whether it helps forecast
+volatility. This is an extra target next to the main one; the headline numbers stay on y5 and y30.
+
+- Why it could work: liquidations come in cascades. Each forced order eats the book, moves the price and can
+  trigger the next one, so a cascade under way should announce bigger moves in both directions.
+- Target: the realized volatility of the next 5 s and 30 s (from 1 s spot mid returns).
+- Baseline: a HAR model (Corsi 2009) on the past volatility over 30 s, 5 min and 30 min, plus the size of the
+  past 30 s move. Linear, with an intercept.
+- Added: one liquidation feature, a Hawkes-like intensity (both sides, each liquidation adds 1, halving every 30 s).
+- Test: same walk-forward and same comparison as for the main model, 2 tests (5 s, 30 s).
+- I'm wrong if the gain at 30 s can't be told apart from 0: liquidations then say nothing about the size of the
+  move beyond recent volatility.
+- On 4–6 Dec: both models trained once on development data, tested once, unchanged.
+
+## 3 Dec (evening): `basis_dev` kept in the final model
+
+- Re-run on development data up to 3 Dec 16:45: dropping `basis_dev` still costs R²_zero at both horizons (9/9
+  folds, sign stable), but its CI95 now reaches just below 0 (−0.0001 at 5 s, −0.0003 at 30 s). Applied strictly,
+  the rule of "3 Dec: Model" would drop it.
+- Kept: the final 4 stay as fixed. Changing them now would be one more choice read on the same folds, and the full 8
+  also runs on the evaluation days. Notebook 4.5 says so.

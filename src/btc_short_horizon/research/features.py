@@ -21,9 +21,19 @@ def flow(df, venue, w):
                      df[f"{venue}_sell"].rolling(w, min_periods=1).sum())
 
 
+def log_imbalance(b, a):
+    """ln(b / a): like imbalance but unbounded, so a near-empty side weighs more; NaN when a side is 0."""
+    return np.log(b / a).replace([np.inf, -np.inf], np.nan)
+
+
+def past_return(df, k):
+    """Spot mid log return over the last k seconds, bp."""
+    logm = np.log(mid(df, "spot"))
+    return 1e4 * (logm - logm.shift(k))
+
+
 def baseline(df):
     m, m_perp = mid(df, "spot"), mid(df, "perp")
-    logm = np.log(m)
     basis = 1e4 * (m_perp / m - 1)
     X = pd.DataFrame({
         "qi_spot": imbalance(df.spot_bid_qty, df.spot_ask_qty),  # level-1 queue imbalance
@@ -31,7 +41,7 @@ def baseline(df):
         "dml_spot": 1e4 * (m - df.spot_last_px) / m,  # mid vs last trade, bp
         "flow_spot_5s": flow(df, "spot", 5),
         "flow_perp_5s": flow(df, "perp", 5),
-        "ret_5s": 1e4 * (logm - logm.shift(5)),
+        "ret_5s": past_return(df, 5),
         "basis_dev": basis - basis.ewm(halflife=BASIS_HALFLIFE_S).mean(),  # perp-spot gap vs its recent level
     })
     X.iloc[:WARMUP_S] = np.nan

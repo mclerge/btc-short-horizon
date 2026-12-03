@@ -54,3 +54,17 @@ def test_labels_summary_counts_overlap_and_zeros():
     assert s.loc["zero", "y5"] == 0.5
     assert s.loc["above_theta", "y5"] == 0.5 and np.isclose(s.loc["above_theta", "y30"], 2 / 3)
     assert s.loc["n_eff", "y5"] == 20 and s.loc["n_eff", "y30"] == 2.5
+
+
+def test_compare_is_paired_and_signed():
+    rng = np.random.default_rng(1)
+    n = 20_000
+    y = rng.standard_normal(n)
+    idx = pd.RangeIndex(n)
+    a = pd.DataFrame({"h": 5, "fold": idx // 2000, "y": y, "p": 0.0}, index=idx)
+    b = a.assign(p=0.3 * y + 0.1 * rng.standard_normal(n))  # b knows part of y
+    ab, ba = evaluate.compare(a, b).loc[5], evaluate.compare(b, a).loc[5]
+    assert ab.dR2 > 0 and ab.CI95_lo > 0 and ab.p_value < 1e-6 and ab.folds_won == "10/10"
+    assert np.isclose(ab.dR2, -ba.dR2) and np.isclose(ab.DM_stat, -ba.DM_stat)
+    with np.errstate(invalid="ignore"):  # identical models: DM is 0/0
+        assert evaluate.compare(a, a).loc[5].dR2 == 0

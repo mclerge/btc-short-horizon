@@ -50,8 +50,8 @@ calm days: 7 of its 8 coefficients (4 features × 2 horizons) keep their sign in
 on 3 Dec.
 
 **The signal lives about one second.** One second of delay costs 83 % of R²_zero at 5 s (leak test, 4.8); 42 % of the
-predicted move happens in the first second (4.9). The 30 s forecast is the 5 s one: same features, same first
-seconds, then nothing.
+forecast's covariance with the next 60 s falls in the first second, two thirds within 5 s (4.9). The 30 s forecast
+mostly repeats the 5 s one: same features, the same first seconds, then only tiny correlations that add up slowly.
 
 **Not tradable by a taker.** Trading every forecast at the mid breaks even at a round-trip cost of 0.42 bp (5 s) and
 0.55 bp (30 s); a retail taker pays ~5 bp (4.10).
@@ -67,14 +67,14 @@ move: 1.2 to 1.6 times larger than its matched controls, either way (exploratory
 
 - **83 h captured**, 350 M BBO rows on Binance spot + perp; **BBO uptime 99.6 %**, ~21 min lost.
 - **0 crossed books, 0 zero spreads, 0 duplicate or out-of-order ids** on Binance.
-- **Four incidents, all on 3 Dec, all during liquidation bursts.** The VPS (1 GB RAM, no swap) crashed: the collector
+- **Four incidents, all on 3 Dec, all during liquidation bursts.** On the VPS (1 GB RAM, no swap) the collector
   was killed by the out-of-memory killer at 09:37-10:02 and 12:09-12:18 UTC (holes up to 581 s), then stalled twice in
-  the evening. 2 GB of swap was added after the first crash; the evening stalls (no kill, no restart) are
+  the evening. 2 GB of swap was added after the first kills; the evening stalls (no kill, no restart) are
   unexplained. After restarts the collector ran up to ~21 s behind while messages still
   arrived, so I also check freshness on Binance's clock, not only mine.
 - **Gaps are dropped, never filled**: 0.82 % of the grid seconds; 99.1 % of 5 s labels and 98.9 % of 30 s labels kept.
-- **Receive lag** median ~137 ms; the liquidation stream arrives ~1.1 s after its trade, and sends at most one
-  liquidation per second.
+- **Receive lag** median ~137 ms; the liquidation stream arrives ~1.1 s after its trade, and Binance sends at most one
+  liquidation per second (up to 4 can land on one grid second, since receive times bunch).
 - **Coinbase**: my top-of-book is crossed for hours at a time (probably stale levels kept after a
   mid-connection snapshot, a bug in my collector). Coinbase is not used in the models.
 
@@ -115,7 +115,7 @@ before 7 Dec 00:00 UTC. Details: [installation](docs/installation.md), [usage](d
 - **Collection**: Python asyncio + `websockets`, `pyarrow` (Parquet, zstd); systemd user units, chrony,
   healthchecks.io on a Debian VPS.
 - **Research**: `pandas`, `numpy`, `scipy` (p-values), `statsmodels`, `matplotlib`; ridge written in numpy (no
-  intercept, 10 lines, no ML framework needed); `pytest`.
+  intercept, 3 lines, no ML framework needed); `pytest`.
 
 ## Project structure
 
@@ -133,21 +133,23 @@ Full tree: [docs/structure.md](docs/structure.md).
 
 1. **Volatility × liquidations.** A liquidation announces a bigger move (5.4) more than a direction: go into the
    interaction with volatility, and try models that use it (forecast the size of the move, or switch on after a
-   liquidation) rather than one linear coefficient on every second.
+   liquidation) rather than one linear coefficient on every second. I had pre-registered this as a volatility test
+   (HAR baseline + a liquidation intensity, `DECISIONS.md` 3 Dec evening) and cut it for lack of time (6 Dec entry).
 2. **More liquidation data.** 3.5 days hold a few thousand bunched events; the forced-buy effect doubled with the last
    7 h of 3 Dec. Weeks of collection would settle it.
 3. **Liquidations against voluntary trades of the same size** on the perp: the sharper version of my question.
 4. **Other machine-learning models, done properly.** I tried a few quickly on the development data (a scratch notebook, not in the repo): Lasso and
    ElasticNet matched the ridge (same R²_zero to 0.0001); a random forest did slightly worse (−0.0004 R²_zero at 5 s,
    −0.0014 at 30 s, not significant); XGBoost did clearly worse (−0.0027 and −0.0125, p < 0.001), losing most on
-   the first fold, the shortest training set. Their settings were fixed before the run, never tuned: first tries,
-   nothing conclusive. With another week: tune them inside the same walk-forward, on more data, and aim them at what a
+   the first fold, the shortest training set. Lasso and ElasticNet chose their penalty by time-ordered CV inside each training set; the forest
+   and XGBoost settings were fixed before the run, never tuned. All on the 8 features, on an earlier copy of the
+   development data: first tries, nothing conclusive. With another week: tune them inside the same walk-forward, on more data, and aim them at what a
    linear model cannot do: the volatility regimes and the liquidation interactions of point 1.
 
 ## What I would change about what I did
 
-- **Size the VPS for the worst day, not the average.** 1 GB without swap was fine for three days, then crashed on the
-  one day that mattered most.
+- **Size the VPS for the worst day, not the average.** 1 GB without swap was fine for three days, then the collector
+  was OOM-killed on the one day that mattered most.
 - **Run the placebo before trusting a matched test.** It found the look-ahead in my control rule; I should have built
   it with the test, not after seeing a large effect.
 - **Fix collector bugs as soon as they are found** (Coinbase book) instead of leaving them for later.

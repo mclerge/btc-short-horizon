@@ -30,7 +30,7 @@ code.
   on Binance's clock; labels need both ends fresh. Cost: 0.82 % of development seconds.
 - **Ridge without intercept, written in numpy.** The benchmark is "predict zero" (R²_zero), so the model has no
   intercept either. Lasso and ElasticNet matched it; an untuned random forest and XGBoost did worse, XGBoost
-  significantly (scratch notebook, not in the repo); the 10-line ridge keeps every coefficient readable.
+  significantly (scratch notebook, not in the repo); the 3-line ridge keeps every coefficient readable.
 - **Walk-forward on time blocks, purge 60 s, standardization inside each fold.** Labels overlap by up to 29 s, so
   a random split would leak; the purge keeps training labels from reaching the test block.
 - **Paired tests with a 30 min block bootstrap.** Consecutive seconds are not independent; resampling 30 min blocks

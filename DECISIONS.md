@@ -199,3 +199,15 @@ Re-run on the full development data (to 3 Dec 24:00), before reading any evaluat
 - By the 2 Dec rule the push is not shown. "Refuted" (3 Dec evening) was too strong for these numbers: the notebook
   now says "not shown", with the lean after forced buys and its fragility (it doubled with the last 7 h).
 - Nothing else changes: no liquidation feature on the evaluation days, the three models as fixed.
+
+## 6 Dec: Volatility test cut; two data-hygiene numbers updated
+
+Written before reading any evaluation data.
+
+- **Cut: "Can liquidations forecast the size of the move?" (3 Dec evening).** The HAR baseline and the Hawkes-like
+  liquidation intensity were never coded, so this test does not run on 4–6 Dec as planned. Lack of time: the leak
+  test, the forecast decay and the cost curve (notebook 4.8–4.10) came first. Only the exploratory matched size test
+  (notebook 5.4) remains, on development data. README "another week", item 1.
+- **Updated on all development data** (the "3 Dec: Data hygiene" entry was written on data to 3 Dec ~14:00): gaps
+  cost 0.82 % of seconds, not 0.47 %; after restarts the collector ran up to ~21 s behind (12:10–12:15), not only
+  ~10 s. The rules themselves are unchanged.

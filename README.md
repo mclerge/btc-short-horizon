@@ -1,9 +1,93 @@
-# btc-short-horizon
+Maxime CLERGÉ, maxime.clerge@etu.minesparis.psl.eu
 
-## Collector
+# btc-short-horizon: forecasting the Binance BTCUSDT spot mid 5 s and 30 s ahead
 
-Captures BTC spot + perp from Binance (full detail) and Bybit, OKX, Hyperliquid, Coinbase (top of book + trades) into
-`data/<table>/venue=…/symbol=…/date=…/hour=…/*.parquet` (UTC partitions):
+## 📚 Documentation
+| | |
+|---|---|
+| [⚙️ Architecture](docs/architecture.md) | Collector and research pipeline: components and data flow |
+| [📁 Structure](docs/structure.md) | Where everything lives, and what each module is for |
+| [🚀 Installation](docs/installation.md) | Local run, VPS deployment, syncing the data |
+| [🧠 Technical decisions](docs/decisions.md) | Design trade-offs; the research log is [`DECISIONS.md`](DECISIONS.md) |
+| [📖 Usage guide](docs/usage.md) | Running the collector, the notebook and the research code |
+| [🧪 Testing](docs/testing.md) | What the tests check and how to run them |
+| [📓 Notebook](notebook.ipynb) | The argument: problem, data, model, liquidations, evaluation |
+
+---
+
+## What I built
+
+- **A multi-exchange collector**, running continuously on a small VPS (EU, Debian, systemd, healthchecks.io
+  alerting, chrony-synced clock) since 30 Nov 13:00 UTC: Binance spot + perp in full detail (top of book, trades,
+  100 ms depth diffs, periodic depth snapshots, mark price / funding, liquidations), and top of book + trades from
+  Bybit, OKX, Hyperliquid and Coinbase. Parquet, partitioned by table / venue / date / hour (details below).
+- **A research pipeline** (`src/btc_short_horizon/research/`): 1 s grid on the local receive clock, labels, features,
+  data-quality checks, ridge with walk-forward validation, paired model tests, the liquidation test, the evaluation on
+  the held-out days, and a break-even cost curve. Tested (`tests/`).
+- **A notebook** (`notebook.ipynb`) that tells the story, and **`DECISIONS.md`**, the log of choices written as I went.
+
+## What I found
+
+**A robust 4-feature model.** Ridge on `qi_spot`, `qi_perp` (level-1 queue imbalance, spot and perp), `basis_dev`
+(perp-spot gap against its 5 min average) and `lqi_spot` = ln(bid qty / ask qty) on the spot book. It does as well as
+the 8-feature model (the brief's 7 + `lqi_spot`) at both horizons, in every fold.
+
+Development data (30 Nov 13:00 to 3 Dec 24:00 UTC), walk-forward, 9 folds, pooled out of sample:
+
+| | R²_zero 5 s | R²_zero 30 s | IC 5 s | IC 30 s |
+|---|---|---|---|---|
+| Brief's 7 features (baseline) | 0.0209 | 0.0056 | 0.145 | 0.075 |
+| **Final 4 features** | **0.0224** | **0.0063** | **0.150** | **0.080** |
+
+Evaluation days (4 to 6 Dec, held out, models trained once on development data and frozen): _filled after the single
+run on 7 Dec, notebook section 6._
+
+**3 Dec changed the market, and the score.** 3 Dec was the most volatile day of the sample: a crypto-wide move on news
+about quantum computing and Bitcoin. R²_zero at 5 s of the final model is 0.031 to 0.080 in the seven folds before
+3 Dec 07:26 UTC, then 0.010 and 0.013 in the two folds of 3 Dec. The most volatile fifth of the seconds holds 70-73 %
+of Σy², and the forecast is weakest there. This is why I kept the small, stable model rather than a bigger one tuned on
+calm days: 7 of its 8 coefficients (4 features × 2 horizons) keep their sign in every fold, and it ties the full 8
+on 3 Dec.
+
+**The signal lives about one second.** One second of delay costs 83 % of R²_zero at 5 s (leak test, 4.8); 42 % of the
+predicted move happens in the first second (4.9). The 30 s forecast is the 5 s one: same features, same first
+seconds, then nothing.
+
+**Not tradable by a taker.** Trading every forecast at the mid breaks even at a round-trip cost of 0.42 bp (5 s) and
+0.55 bp (30 s); a retail taker pays ~5 bp (4.10).
+
+**Research question: do forced trades (liquidations) move the price more than normal moves?** Each liquidation is
+compared with moments with the same past 30 s move and volatility but no liquidation. Forced buys lean positive at 30 s
+(+2.0 bp, p 0.017), but miss the threshold fixed beforehand (0.05 / 6): **not shown**. A placebo on a random walk caught
+a look-ahead bias in my planned control rule (it made half of the first effect), fixed before concluding. No
+liquidation feature improves the forecast (8 features tried). What a liquidation does tell is the **size** of the next
+move: 1.2 to 1.6 times larger than its matched controls, either way (exploratory, section 5.4).
+
+## Data quality (development data, notebook section 2)
+
+- **83 h captured**, 350 M BBO rows on Binance spot + perp; **BBO uptime 99.6 %**, ~21 min lost.
+- **0 crossed books, 0 zero spreads, 0 duplicate or out-of-order ids** on Binance.
+- **Four incidents, all on 3 Dec, all during liquidation bursts.** The VPS (1 GB RAM, no swap) crashed: the collector
+  was killed by the out-of-memory killer at 09:37-10:02 and 12:09-12:18 UTC (holes up to 581 s), then stalled twice in
+  the evening. 2 GB of swap was added after the first crash; the evening stalls (no kill, no restart) are
+  unexplained. After restarts the collector ran up to ~21 s behind while messages still
+  arrived, so I also check freshness on Binance's clock, not only mine.
+- **Gaps are dropped, never filled**: 0.82 % of the grid seconds; 99.1 % of 5 s labels and 98.9 % of 30 s labels kept.
+- **Receive lag** median ~137 ms; the liquidation stream arrives ~1.1 s after its trade, and sends at most one
+  liquidation per second.
+- **Coinbase**: my top-of-book is crossed for hours at a time (probably stale levels kept after a
+  mid-connection snapshot, a bug in my collector). Coinbase is not used in the models.
+
+## Holdout
+
+Development: 30 Nov 13:00 to 3 Dec 24:00 UTC. Evaluation: 4 to 6 Dec, about 46 % of the data by time (more than the
+20 % asked), fixed on 2 Dec in `DECISIONS.md`. The evaluation code (notebook section 6) was committed before the
+evaluation days were read, and reading them is the last substantive commit.
+
+## Data collected
+
+Every table is Parquet under `data/<table>/venue=…/symbol=…/date=…/hour=…/` (UTC hours, one file per minute). Every
+row has `ts_local` (µs, my receive time) and, where the venue sends one, `ts_exchange`.
 
 | Table | Source | Venues |
 |---|---|---|
@@ -14,43 +98,56 @@ Captures BTC spot + perp from Binance (full detail) and Bybit, OKX, Hyperliquid,
 | `mark_price` | Binance `@markPrice@1s`: mark, index, funding rate | Binance perp |
 | `liquidation` | Binance `@forceOrder`: at most the latest liquidation per second (a sample) | Binance perp |
 
-Every row has `ts_local` (µs, receive time) and, where the venue provides one, `ts_exchange`.
-Gaps and per-stream message rates are logged to `data/collector.log`.
+
+## Quick start
 
 ```
-uv run collect                 # local run, Ctrl+C flushes and exits
-uv run pytest                  # tests
+uv sync --group research       # collector + research dependencies (Python >= 3.14, uv)
+uv run pytest                  # 33 tests: parsing, writer, data quality, labels, features, models
+uv run collect --out data      # live collector; Ctrl+C flushes the buffers and exits
 ```
 
-On a laptop, keep it awake: `systemd-inhibit --what=sleep:idle uv run collect`.
+The notebook reads `ROOT` (default `data_vps`, the data synced from the VPS) up to `END`; section 6 refuses to run
+before 7 Dec 00:00 UTC. Details: [installation](docs/installation.md), [usage](docs/usage.md).
 
-### Running on a VPS
+## Technologies used
 
-EU region (Binance blocks US IPs). Debian, run as an unprivileged user via a systemd user unit.
+- **Collection**: Python asyncio + `websockets`, `pyarrow` (Parquet, zstd); systemd user units, chrony,
+  healthchecks.io on a Debian VPS.
+- **Research**: `pandas`, `numpy`, `scipy` (p-values), `statsmodels`, `matplotlib`; ridge written in numpy (no
+  intercept, 10 lines, no ML framework needed); `pytest`.
 
-```
-# as root
-apt install -y git chrony                # chrony: keep the clock synced, ts_local depends on it
-adduser --disabled-password --gecos "" collector
-install -d -m 700 -o collector -g collector /home/collector/.ssh
-install -m 600 -o collector -g collector ~/.ssh/authorized_keys /home/collector/.ssh/
-loginctl enable-linger collector         # user services run without a login session and at boot
-
-# as collector
-curl -LsSf https://astral.sh/uv/install.sh | sh
-ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519      # add the .pub as a read-only GitHub deploy key
-git clone git@github.com:<you>/btc-short-horizon.git ~/btc-short-horizon
-cd ~/btc-short-horizon && echo 'HC_URL=https://hc-ping.com/<uuid>' > .env   # optional healthchecks.io alerting
-mkdir -p ~/.config/systemd/user && cp deploy/collector.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now collector
-cp deploy/clock-log.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now clock-log.timer   # chrony offset every 10 min -> data/clock.log
-journalctl --user -u collector -f        # logs
-```
-
-Update: `git pull && systemctl --user restart collector` (costs a few seconds of data).
-Fetch data (moves Parquet files off the VPS; logs are copied, never removed, since they keep growing there):
+## Project structure
 
 ```
-rsync -a --remove-source-files --exclude '*.tmp' --exclude '*.log' collector@<vps>:btc-short-horizon/data/ data_vps/
-rsync -a 'collector@<vps>:btc-short-horizon/data/*.log' data_vps/
+src/btc_short_horizon/collector.py   # live collector: 8 websocket connections -> Parquet
+src/btc_short_horizon/research/      # data.py, features.py, evaluate.py, quality.py
+tests/                               # one file per area
+deploy/                              # systemd units: collector, clock log
+notebook.ipynb  DECISIONS.md         # the narrative, the decision log
 ```
+
+Full tree: [docs/structure.md](docs/structure.md).
+
+## What I would do with another week (ranked)
+
+1. **Volatility × liquidations.** A liquidation announces a bigger move (5.4) more than a direction: go into the
+   interaction with volatility, and try models that use it (forecast the size of the move, or switch on after a
+   liquidation) rather than one linear coefficient on every second.
+2. **More liquidation data.** 3.5 days hold a few thousand bunched events; the forced-buy effect doubled with the last
+   7 h of 3 Dec. Weeks of collection would settle it.
+3. **Liquidations against voluntary trades of the same size** on the perp: the sharper version of my question.
+4. **Other machine-learning models, done properly.** I tried a few quickly on the development data (a scratch notebook, not in the repo): Lasso and
+   ElasticNet matched the ridge (same R²_zero to 0.0001); a random forest did slightly worse (−0.0004 R²_zero at 5 s,
+   −0.0014 at 30 s, not significant); XGBoost did clearly worse (−0.0027 and −0.0125, p < 0.001), losing most on
+   the first fold, the shortest training set. Their settings were fixed before the run, never tuned: first tries,
+   nothing conclusive. With another week: tune them inside the same walk-forward, on more data, and aim them at what a
+   linear model cannot do: the volatility regimes and the liquidation interactions of point 1.
+
+## What I would change about what I did
+
+- **Size the VPS for the worst day, not the average.** 1 GB without swap was fine for three days, then crashed on the
+  one day that mattered most.
+- **Run the placebo before trusting a matched test.** It found the look-ahead in my control rule; I should have built
+  it with the test, not after seeing a large effect.
+- **Fix collector bugs as soon as they are found** (Coinbase book) instead of leaving them for later.

@@ -22,6 +22,7 @@ btc-short-horizon/
 │   ├── test_collector.py     # parsers, sequence rules, writer, Coinbase book
 │   ├── test_quality.py       # holes, ids, lag, freshness, liquidations
 │   └── test_research.py      # labels, causality, models, tests, holdout, costs
+├── sample/                   # 10 min of development data (2 Dec 14:00–14:10 UTC), same layout, 13 MB
 ├── data/                     # collector output (git-ignored)
 └── data_vps/                 # data synced from the VPS (git-ignored), read by the notebook
 ```

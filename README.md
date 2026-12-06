@@ -110,6 +110,21 @@ uv run collect --out data      # live collector; Ctrl+C flushes the buffers and 
 The notebook reads `ROOT` (default `data_vps`, the data synced from the VPS) up to `END`; section 6 refuses to run
 before 7 Dec 00:00 UTC. Details: [installation](docs/installation.md), [usage](docs/usage.md).
 
+## Sample data
+
+`sample/`: 10 minutes of development data (2 Dec 14:00–14:10 UTC, 13 MB), every table and venue the collector
+writes, same layout as `data/` (one merged file per partition). Enough to run the pipeline end to end, not to judge
+the model (10 minutes, 270 usable seconds after the 300 s warm-up):
+
+```
+uv run --group research python -c "
+from btc_short_horizon.research import data, features, evaluate
+df = data.load('sample', '2026-12-04'); Y = data.labels(df)
+X = features.baseline(df).join(features.log_imbalance(df.spot_bid_qty, df.spot_ask_qty).rename('lqi_spot'))
+folds, oos = evaluate.walk_forward(X[['qi_spot', 'qi_perp', 'basis_dev', 'lqi_spot']], Y, n_blocks=3)
+print(evaluate.pooled(oos))"
+```
+
 ## Technologies used
 
 - **Collection**: Python asyncio + `websockets`, `pyarrow` (Parquet, zstd); systemd user units, chrony,

@@ -151,3 +151,15 @@ def test_holdout_trains_before_split_only_and_splits_days():
     assert days.coef_x.iloc[0] == evaluate.holdout(X, Y2, "1970-01-02")[0].coef_x.iloc[0]
     acc = evaluate.dir_acc_by_theta(oos)
     assert acc.kept.is_monotonic_decreasing and acc.dir_acc.between(0.5, 1).all()
+
+
+def test_cost_curve_trades_only_when_the_forecast_pays():
+    idx = pd.RangeIndex(0, 1000, name="sec")
+    y = np.random.default_rng(0).normal(size=1000)
+    oos = pd.DataFrame({"h": 5, "y": y, "p": y}, index=idx)  # perfect forecast
+    cc = evaluate.cost_curve(oos, [0.0, 1.0, 100.0])
+    assert cc.loc[(5, 0.0), "traded"] == 1 and cc.loc[(5, 0.0), "gross_bp"] > 0.7
+    assert cc.loc[(5, 1.0), "traded"] < 0.4 and cc.loc[(5, 1.0), "net_bp"] > 0  # |y| > 1 pays its cost
+    assert cc.loc[(5, 100.0), "traded"] == 0 and cc.loc[(5, 100.0), "net_bp_per_hour"] == 0
+    late = evaluate.cost_curve(oos, [0.0], lag_s=1)  # a forecast of iid noise one second late is worthless
+    assert abs(late.loc[(5, 0.0), "gross_bp"]) < 0.1

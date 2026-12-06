@@ -101,6 +101,28 @@ def dir_acc_by_theta(oos, thetas=(0.5, 1.0, 2.0, 3.0)):
     return pd.DataFrame.from_dict(rows, orient="index").rename_axis(["h", "theta_bp"])
 
 
+def cost_curve(oos, costs, lag_s=0):
+    """Break-even cost (brief §5.3), one row per (h, round-trip cost c in bp).
+
+    At each second, hold sign(p) for h seconds when |p| > c (the forecast pays the cost), filled at the mid; c holds
+    spread, fees and slippage. Positions overlap (up to h at once). lag_s: the forecast made at t − lag_s is used at
+    t. Returns the number and share of seconds traded, mean gross and net bp per trade, and net bp per hour of forecasts.
+    """
+    rows = {}
+    for h, g in oos.groupby("h"):
+        p = g.p.reindex(g.index - lag_s).to_numpy()
+        ok = ~np.isnan(p)
+        p, y = p[ok], g.y.to_numpy()[ok]
+        hours = len(y) / 3600
+        for c in costs:
+            t = np.abs(p) > c
+            gross = np.sign(p[t]) * y[t]
+            rows[(h, c)] = {"n_trades": int(t.sum()), "traded": t.mean(), "gross_bp": gross.mean() if t.any() else np.nan,
+                            "net_bp": gross.mean() - c if t.any() else np.nan,
+                            "net_bp_per_hour": (gross - c).sum() / hours}
+    return pd.DataFrame.from_dict(rows, orient="index").rename_axis(["h", "cost_bp"])
+
+
 def pooled(oos):
     """Headline metrics on all out-of-sample predictions, one row per horizon."""
     return pd.DataFrame({h: metrics(g.y.to_numpy(), g.p.to_numpy(), THETA[h]) for h, g in oos.groupby("h")}).T

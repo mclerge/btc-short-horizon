@@ -188,3 +188,14 @@ volatility. This is an extra target next to the main one; the headline numbers s
   the rule of "3 Dec: Model" would drop it.
 - Kept: the final 4 stay as fixed. Changing them now would be one more choice read on the same folds, and the full 8
   also runs on the evaluation days. Notebook 4.5 says so.
+
+## 4 Dec: Liquidation test on all of 3 Dec: "not shown", no longer "refuted"
+
+Re-run on the full development data (to 3 Dec 24:00), before reading any evaluation data. Notebook 5.1.
+
+- Corrected rule, quintiles (the planned test): forced buys +1.97 bp at 30 s (CI95 +0.35 to +3.60, p 0.017), above
+  the 0.05 / 6 threshold; +0.42 at 5 s (p 0.09). Forced sells: nothing. Data to 16:45 gave +0.91 (p 0.10).
+- Deciles (exploratory, chosen after seeing the data): forced buys +2.63 bp at 30 s, p 0.003, which passes.
+- By the 2 Dec rule the push is not shown. "Refuted" (3 Dec evening) was too strong for these numbers: the notebook
+  now says "not shown", with the lean after forced buys and its fragility (it doubled with the last 7 h).
+- Nothing else changes: no liquidation feature on the evaluation days, the three models as fixed.

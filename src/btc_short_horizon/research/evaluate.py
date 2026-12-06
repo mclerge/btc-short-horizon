@@ -65,6 +65,42 @@ def walk_forward(X, Y, n_blocks=N_BLOCKS, purge_s=PURGE_S, alpha=RIDGE_ALPHA):
     return pd.DataFrame(folds), pd.concat(oos)
 
 
+def holdout(X, Y, split, purge_s=PURGE_S, alpha=RIDGE_ALPHA):
+    """Train once on every row before `split` (UTC), standardization included, and predict every row from `split` on
+    without refitting (DECISIONS 3 Dec, evaluation days). Same output as walk_forward, with fold = UTC day of the test
+    row (1, 2, ...), so pooled() and compare() work unchanged and folds_won counts days."""
+    data = pd.concat([X, Y], axis=1).dropna()
+    feats, secs = list(X.columns), data.index.to_numpy()
+    cut = pd.Timestamp(split, tz="UTC").timestamp()
+    train, test = secs < cut - purge_s, secs >= cut  # purge: train labels must not reach past the split
+    day = (secs[test] - cut) // 86400 + 1
+    mu, sd = data.loc[train, feats].mean(), data.loc[train, feats].std()
+    Ztr = ((data.loc[train, feats] - mu) / sd).to_numpy()
+    Zte = ((data.loc[test, feats] - mu) / sd).to_numpy()
+    days, oos = [], []
+    for col in Y.columns:
+        h = int(col[1:])
+        b = ridge(Ztr, data.loc[train, col].to_numpy(), alpha)
+        o = pd.DataFrame({"h": h, "fold": day, "y": data.loc[test, col].to_numpy(), "p": Zte @ b},
+                         index=data.index[test])
+        oos.append(o)
+        for k, g in o.groupby("fold"):
+            days.append({"fold": k, "h": h, "test_start": pd.to_datetime(cut + (k - 1) * 86400, unit="s"),
+                         **metrics(g.y.to_numpy(), g.p.to_numpy(), THETA[h]),
+                         **{f"coef_{f}": v for f, v in zip(feats, b)}})
+    return pd.DataFrame(days), pd.concat(oos)
+
+
+def dir_acc_by_theta(oos, thetas=(0.5, 1.0, 2.0, 3.0)):
+    """Directional accuracy for several θ (bp), with the share of labels kept: how much it depends on θ."""
+    rows = {}
+    for h, g in oos.groupby("h"):
+        for t in thetas:
+            m = metrics(g.y.to_numpy(), g.p.to_numpy(), t)
+            rows[(h, t)] = {"dir_acc": m["dir_acc"], "kept": m["n_big"] / m["n"]}
+    return pd.DataFrame.from_dict(rows, orient="index").rename_axis(["h", "theta_bp"])
+
+
 def pooled(oos):
     """Headline metrics on all out-of-sample predictions, one row per horizon."""
     return pd.DataFrame({h: metrics(g.y.to_numpy(), g.p.to_numpy(), THETA[h]) for h, g in oos.groupby("h")}).T

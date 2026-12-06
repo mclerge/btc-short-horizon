@@ -13,16 +13,17 @@ HOLE_S = 2  # no message for longer than this = a hole (same threshold as data.M
 ID = {"bbo": "update_id", "trade": "agg_id"}  # other tables (mark_price) have no id: bad_id is not checked
 
 
-def stream(root, table, venue, end):
-    """One raw stream before `end` -> (summary dict, DataFrame of holes > HOLE_S with start UTC and seconds)."""
+def stream(root, table, venue, end, start=None):
+    """One raw stream in [`start`, `end`) -> (summary dict, DataFrame of holes > HOLE_S with start UTC and seconds)."""
     end_us = pd.Timestamp(end, tz="UTC").timestamp() * 1e6
+    start_us = pd.Timestamp(start, tz="UTC").timestamp() * 1e6 if start else -np.inf
     id_col = ID.get(table)
     cols = ["ts_local", "ts_exchange"] + ([id_col] if id_col else []) + (["bid_px", "ask_px"] if table == "bbo" else [])
     n = crossed = zero = bad_id = 0
     lags, holes, first, prev_t, prev_id = [], [], None, None, None
     for d in sorted(Path(root, table, f"venue={venue}").glob("symbol=*/date=*/hour=*")):
         t = pq.read_table(d, columns=cols).to_pandas().sort_values("ts_local", kind="stable")
-        t = t[t.ts_local < end_us]
+        t = t[(t.ts_local >= start_us) & (t.ts_local < end_us)]
         if t.empty:
             continue
         ts, ids = t.ts_local.to_numpy(), t[id_col].to_numpy() if id_col else np.zeros(0)
@@ -68,12 +69,12 @@ def stream(root, table, venue, end):
     return summary, holes
 
 
-def report(root, venues, end, tables=("bbo", "trade")):
+def report(root, venues, end, tables=("bbo", "trade"), start=None):
     """`stream` for every table x venue -> (summary table, all holes)."""
     rows, holes = {}, []
     for table in tables:
         for v in venues:
-            rows[(table, v)], h = stream(root, table, v, end)
+            rows[(table, v)], h = stream(root, table, v, end, start)
             holes.append(h.assign(table=table, venue=v))
     return pd.DataFrame(rows).T, pd.concat(holes, ignore_index=True)
 

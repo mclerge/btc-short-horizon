@@ -135,3 +135,19 @@ def test_matched_effect_size_sees_a_bigger_move_either_way():
     size = evaluate.matched_effect(df, liq, horizons=(5,), n_boot=500, size=True).loc[("forced buy", 5)]
     assert signed.CI95_lo < 0 < signed.CI95_hi
     assert size.diff_bp > 1.5 and size.CI95_lo > 0
+
+
+def test_holdout_trains_before_split_only_and_splits_days():
+    secs = pd.RangeIndex(0, 3 * 86400, 10, name="sec")  # 3 days from 1970-01-01, every 10 s
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"x": rng.normal(size=len(secs))}, index=secs)
+    Y = pd.DataFrame({"y5": 2 * X.x + rng.normal(size=len(secs))}, index=secs)
+    days, oos = evaluate.holdout(X, Y, "1970-01-02")
+    assert oos.index.min() == 86400 and sorted(oos.fold.unique()) == [1, 2]
+    assert days.R2_zero.min() > 0.7
+    # rows after the split never reach the fit: wreck them, same coefficient
+    Y2 = Y.copy(); late = Y2.index >= 86400 - 60
+    Y2.loc[late, "y5"] = rng.normal(scale=1e6, size=late.sum())
+    assert days.coef_x.iloc[0] == evaluate.holdout(X, Y2, "1970-01-02")[0].coef_x.iloc[0]
+    acc = evaluate.dir_acc_by_theta(oos)
+    assert acc.kept.is_monotonic_decreasing and acc.dir_acc.between(0.5, 1).all()

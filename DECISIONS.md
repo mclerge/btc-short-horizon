@@ -211,3 +211,16 @@ Written before reading any evaluation data.
 - **Updated on all development data** (the "3 Dec: Data hygiene" entry was written on data to 3 Dec ~14:00): gaps
   cost 0.82 % of seconds, not 0.47 %; after restarts the collector ran up to ~21 s behind (12:10–12:15), not only
   ~10 s. The rules themselves are unchanged.
+
+## 7 Dec: The evaluation days, read once
+
+Notebook section 6, run once after 7 Dec 00:00 UTC on data synced from the VPS to 6 Dec 24:00. Nothing was changed
+before the run.
+
+- **Data**: BBO uptime 99.4 % on both Binance books, longest hole 62 s, 1.18 % of seconds not fresh; 98.7 % / 98.4 %
+  of the 5 s / 30 s labels kept.
+- **Scores** (pooled, 4–6 Dec): final 4 R²_zero 0.0068 (5 s) / 0.0008 (30 s); full 8 0.0081 / 0.0006; brief's 7
+  0.0077 / 0.0006. About a third of development at 5 s; the days were busier (RMSE 6.1 against 3.4 bp at 5 s).
+- **Final 4 against full 8 at 5 s: −0.0013, p 0.0002**, below 0.05 / 4: the full 8 wins, from 5 Dec. As fixed in
+  "3 Dec: Model", reported and not switched: the final 4 stays the model put forward. No other comparison passes.
+- I did not look for which dropped feature made the difference: that would be a choice read on the evaluation days.

@@ -14,7 +14,7 @@ The ideas are mine: the research question (forced against voluntary moves), the 
 check next. I read the code Claude wrote and corrected it where needed, and I made the decisions in `DECISIONS.md`.
 The research question, the data split and the test rules were written there before the results they govern. Two
 later decisions, keeping `basis_dev` in the final model and calling the liquidation result "not shown", were taken
-after seeing the results and are logged as such. The evaluation days will be read once, by code committed before.
+after seeing the results and are logged as such. The evaluation days were read once, on 7 Dec, by code committed before.
 
 ## Where it led me wrong, and how I caught it
 

@@ -30,7 +30,8 @@ Maxime CLERGÉ, maxime.clerge@etu.minesparis.psl.eu
 
 **A robust 4-feature model.** Ridge on `qi_spot`, `qi_perp` (level-1 queue imbalance, spot and perp), `basis_dev`
 (perp-spot gap against its 5 min average) and `lqi_spot` = ln(bid qty / ask qty) on the spot book. It does as well as
-the 8-feature model (the brief's 7 + `lqi_spot`) at both horizons, in every fold.
+the 8-feature model (the brief's 7 + `lqi_spot`) at both horizons, in every fold of the development data. On the
+evaluation days the 8-feature model beat it at 5 s (below).
 
 Development data (30 Nov 13:00 to 3 Dec 24:00 UTC), walk-forward, 9 folds, pooled out of sample:
 
@@ -39,8 +40,20 @@ Development data (30 Nov 13:00 to 3 Dec 24:00 UTC), walk-forward, 9 folds, poole
 | Brief's 7 features (baseline) | 0.0209 | 0.0056 | 0.145 | 0.075 |
 | **Final 4 features** | **0.0224** | **0.0063** | **0.150** | **0.080** |
 
-Evaluation days (4 to 6 Dec, held out, models trained once on development data and frozen): _filled after the single
-run on 7 Dec, notebook section 6._
+Evaluation days (4 to 6 Dec, held out, models trained once on development data and frozen, read once on 7 Dec,
+notebook section 6):
+
+| | R²_zero 5 s | R²_zero 30 s | IC 5 s | IC 30 s |
+|---|---|---|---|---|
+| Brief's 7 features (baseline) | 0.0077 | 0.0006 | 0.089 | 0.036 |
+| Full 8 (7 + `lqi_spot`) | 0.0081 | 0.0006 | 0.091 | 0.037 |
+| **Final 4 features** | **0.0068** | **0.0008** | **0.084** | **0.038** |
+
+**Out of sample, the signal holds at a third of its size.** R²_zero at 5 s is positive every day for all three models
+(final 4: 0.0095, 0.0031, 0.0146), but the evaluation days were much busier (RMSE 6.1 bp against 3.4 bp) and look
+like 3 Dec, not like the calm days. At 30 s almost nothing is left (negative on 5 Dec). The full 8 beats the final 4 at
+5 s (−0.0013, p 0.0002, all from 5 Dec): the development tie did not hold. As fixed beforehand, I report it and keep
+the final 4.
 
 **3 Dec changed the market, and the score.** 3 Dec was the most volatile day of the sample: a crypto-wide move on news
 about quantum computing and Bitcoin. R²_zero at 5 s of the final model is 0.031 to 0.080 in the seven folds before

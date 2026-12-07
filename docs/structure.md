@@ -30,7 +30,7 @@ btc-short-horizon/
 ## Responsibilities
 
 - **`collector.py`** knows exchanges and messages, nothing about research. It stores raw events, not derived values:
-  the order book is rebuilt offline, the grid is built offline.
+  the order book is to be rebuilt offline (not written yet), the grid is built offline.
 - **`research/data.py`** is the only place that defines time (the grid, `fresh`, the labels). Features and models
   receive a grid-indexed frame and must not re-read raw files.
 - **`research/features.py`** holds pure functions of the grid frame. A feature that needs the future does not belong

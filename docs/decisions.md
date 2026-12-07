@@ -8,7 +8,7 @@ code.
 
 - **Store raw events, derive later.** The collector writes every message as received (BBO, trades, depth diffs,
   snapshots) and rebuilds nothing live except the Coinbase BBO. A bug in derived data can then be fixed offline;
-  a bug in a live-built book would be permanent. Trade-off: more disk (~2 GB/day, 4 GB on the volatile 3 Dec) and an offline rebuild.
+  a bug in a live-built book would be permanent. Trade-off: more disk (~2 GB/day, 4 GB on the volatile 3 Dec) and an offline rebuild, not written yet (README, "another week", item 5).
 - **`ts_local` on every row, `ts_exchange` where it exists.** The information boundary is defined on my receive
   clock; the exchange clock is used only to detect a collector running behind. Spot `bookTicker` has no exchange
   time, so its ordering relies on `update_id`.
@@ -17,7 +17,7 @@ code.
   (marked as a `shortcut:` in the code, compaction deferred).
 - **Silence is an error.** Every expected stream must deliver each minute or the log says `NO DATA` and the
   healthcheck ping is withheld; a socket silent 30 s is reconnected. Liquidations are excluded (silence is normal).
-- **Depth sequence checked live, book rebuilt offline.** A gap only triggers a snapshot; snapshots also run every
+- **Depth sequence checked live, book to be rebuilt offline (not written yet).** A gap only triggers a snapshot; snapshots also run every
   5 min because the perp snapshot spans only ~24 bp and the price can drift past it.
 - **One process, systemd `Restart=always`, swap added after OOM-kills.** Simple to run on a 1 GB VPS; the 3 Dec
   incidents showed memory is the weak point (see the README, data quality).

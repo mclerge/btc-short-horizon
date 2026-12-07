@@ -23,7 +23,7 @@ One asyncio process, one task per websocket connection (`run_connection`), plus 
 | `parse` / `parse_other` | Raw message → rows for one table (`bbo`, `trade`, `depth`, `mark_price`, `liquidation`). Pure functions, unit-tested. |
 | `CoinbaseL2` | Coinbase's ticker only moves on trades, so the BBO is the top of a live `level2` book rebuilt per connection. |
 | `depth_in_sequence` | Checks diff continuity (perp: `pu == previous u`; spot: `U == previous u + 1`). A break triggers a REST snapshot. |
-| `Snapshotter` | REST depth snapshots (1000 levels/side) on connect, on a sequence gap, and every 5 min; one in flight per venue, at most one per 10 s. The book itself is rebuilt offline from snapshots + diffs. |
+| `Snapshotter` | REST depth snapshots (1000 levels/side) on connect, on a sequence gap, and every 5 min; one in flight per venue, at most one per 10 s. The book is meant to be rebuilt offline from snapshots + diffs; that rebuild is not written yet. |
 | `Writer` | Buffers rows in memory; every 60 s writes one Parquet file per (table, venue, UTC hour), via a temp file and `os.replace`, so a crash never leaves a half-written file. |
 | `monitor` | Every 60 s: logs message counts per stream, flags any expected stream with no message (`NO DATA`), writes the buffers off the event loop, and pings healthchecks.io only if everything arrived (a dead-man switch that also covers a dead host). |
 

@@ -26,6 +26,8 @@ Maxime CLERGÉ, maxime.clerge@etu.minesparis.psl.eu
   the held-out days, and a break-even cost curve. Tested (`tests/`).
 - **A notebook** (`notebook.ipynb`) that tells the story, and **`DECISIONS.md`**, the log of choices written as I went.
 
+About 20 hours of work over the week; the collector ran on its own the rest of the time.
+
 ## What I found
 
 **A robust 4-feature model.** Ridge on `qi_spot`, `qi_perp` (level-1 queue imbalance, spot and perp), `basis_dev`
@@ -173,6 +175,10 @@ Full tree: [docs/structure.md](docs/structure.md).
    and XGBoost settings were fixed before the run, never tuned. All on the 8 features, on an earlier copy of the
    development data: first tries, nothing conclusive. With another week: tune them inside the same walk-forward, on more data, and aim them at what a
    linear model cannot do: the volatility regimes and the liquidation interactions of point 1.
+5. **Rebuild the Binance order book from the depth data.** The collector records the 100 ms depth diffs and REST
+   snapshots and checks the diff sequence live, but no code in this repo rebuilds the book from them yet: the models
+   only use the top of book. Next: an importable rebuild (snapshot + diffs, a "book is valid" flag, re-sync on a gap),
+   then test whether the shape of the book beyond level 1 adds anything.
 
 ## What I would change about what I did
 
